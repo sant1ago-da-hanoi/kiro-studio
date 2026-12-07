@@ -1,150 +1,130 @@
-# 根治 Claude Code 的 `Invalid tool parameters`
+# Permanently Fixing Claude Code’s `Invalid tool parameters`
 
-> KiroStudio 的招牌修复之一。竞品（kiro2api / kiro-gateway）都没做到这一层。
+> One of KiroStudio’s signature fixes. Competitors (`kiro2api` / `kiro-gateway`) do not address this layer.
 
-Claude Code 在调用工具时经常报 **`Invalid tool parameters`** 或把工具参数渲染成
-`{"__unparsedToolInput": …}`，导致工具调用失败。KiroStudio 在网关层**根治**了其中
-一大类，并对另一类做了明确的降级与可观测。本文说清楚**两层不同的病根**——它们长得像、
-一直被混淆，但一个网关能修、一个网关架构上碰不到。
+Claude Code frequently reports **`Invalid tool parameters`** when calling tools, or renders tool parameters as
+`{"__unparsedToolInput": …}`, causing the tool call to fail. At the gateway layer, KiroStudio **permanently fixes** one major category of these failures and provides explicit fallback behavior and observability for another. This article explains **two different root causes**. They look similar and are often confused, but one can be fixed by a gateway while the other is architecturally outside a gateway’s reach.
 
 ---
 
-## 先分清三层（关键）
+## First, distinguish the three layers (critical)
 
-| | **Bug A：参数内容坏（网关能修 ✅）** | **Bug B：调用信封坏（网关碰不到 ❌）** | **Bug C：缺必需字段（已做，必须在 Kiro 形态上校验 ✅）** |
-| --- | --- | --- | --- |
-| 坏在哪 | `tool_use` 事件里的 `partial_json` **内容**非法 | 工具调用的**信封**（`antml:` 前缀 / 标签）本身被模型吐坏 | 块有、**JSON 完全合法**，但缺 schema `required` 里的字段 |
-| 典型成因 | `\U` 等 JSON 非法转义、裸控制符、上游截断、帧丢失 | 高多字节（中文/日文）密度紧邻工具标签，模型丢 `antml:` 前缀 | 模型生成 tool_use 时漏写必需参数（键名错/漏键） |
-| 现象 | 下游报 `Invalid tool parameters` | 整段工具调用被当**纯文本**显示、根本不执行 | 客户端报 `The required parameter 'X' is missing`（如 Bash 缺 `command`） |
-| 有没有 tool_use 事件 | **有**——网关能拿到内容去修 | **没有**——模型把 `<invoke>` 当文本吐了，无从修起 | **有**，且 JSON 可正常 parse |
-| 官方 issue | #20015 / #29715 / #69522 等 | **#70544**（not-planned） | — |
-| 谁来修 | **KiroStudio 已根治** | 模型 / 客户端侧，网关架构上修不了 | **KiroStudio 已做**（2026-08-21：Kiro 形态 required，出站还原之前） |
+|                              | **Bug A: Invalid parameter content (gateway can fix ✅)**                                      | **Bug B: Invalid call envelope (gateway cannot fix ❌)**                                                                                    | **Bug C: Missing required field (implemented; must validate in Kiro form ✅)**                                  |
+|------------------------------|------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------|
+| Where it is broken           | The **content** of `partial_json` in a `tool_use` event is invalid                             | The tool-call **envelope** itself (the `antml:` prefix / tag) is malformed in the model output                                              | The block exists and the **JSON is completely valid**, but a field from the schema’s `required` list is missing |
+| Typical causes               | Invalid JSON escapes such as `\U`, raw control characters, upstream truncation, or lost frames | A high density of multibyte characters (Chinese/Japanese) immediately adjacent to the tool tag causes the model to omit the `antml:` prefix | The model omits a required parameter when generating `tool_use` (wrong key name or missing key)                 |
+| Symptom                      | The downstream service reports `Invalid tool parameters`                                       | The entire tool call is displayed as **plain text** and is not executed                                                                     | The client reports `The required parameter 'X' is missing` (for example, `command` is missing from Bash)        |
+| Is there a `tool_use` event? | **Yes**. The gateway can access and repair the content                                         | **No**. The model outputs `<invoke>` as text, so there is nothing to repair                                                                 | **Yes**, and the JSON parses normally                                                                           |
+| Official issue               | #20015 / #29715 / #69522, etc.                                                                 | **#70544** (not-planned)                                                                                                                    | —                                                                                                               |
+| Who fixes it                 | **KiroStudio has permanently fixed it**                                                        | The model/client side; it cannot be fixed at the gateway architecture level                                                                 | **KiroStudio has implemented it** (2026-08-21: `required` in Kiro form, before outbound conversion)             |
 
-一句话：**网关只能修「已经产生了 tool_use 块」的情况（Bug A 与 C）。**
-如果模型连 tool_use 块都没吐、把整个工具调用当文本输出（Bug B），网关没有任何工具事件可
-介入——那是模型/客户端的缺陷。
+In short: **A gateway can fix only cases where a `tool_use` block has already been produced (Bugs A and C).**
+If the model does not output a `tool_use` block at all and outputs the entire tool call as text (Bug B), the gateway has no tool event to intercept. That is a model/client defect.
 
-> ⚠️ 常见误判：在**满是中文的对话**里看到「AI 的工具调用变成文本、没执行」，那是 Bug B
-> (#70544)，**不是 KiroStudio 修复失败**。它发生在模型/客户端侧，KiroStudio 在不在链路上
-> 都一样。验证 KiroStudio 的修复要看 Bug A（见下方"如何验证"）。
+> ⚠️ Common misdiagnosis: When you see “the AI’s tool call turned into text and was not executed” in a **conversation full of Chinese**, that is Bug B
+> (#70544), **not a failed KiroStudio fix**. It occurs on the model/client side and happens the same way whether or not KiroStudio is in the request path. To verify KiroStudio’s fix, test Bug A (see “How to verify” below).
 
-### Bug C：缺 required（2026-08-10 识别，2026-08-21 修口径）
+### Bug C: Missing `required` field (identified on 2026-08-10; validation policy fixed on 2026-08-21)
 
-`{"description":"..."}` 缺 `command` —— 这是**完全合法的 JSON**，所以：
-- `tool_repair_json`（修 JSON 语法）**修不到**：JSON 没坏
-- `tool_truncation_recovery`（修截断）**修不到**：没截断
+`{"description":"..."}` is missing `command`. This is **completely valid JSON**, so:
+- `tool_repair_json` (which repairs JSON syntax) **cannot fix it**: the JSON is not malformed.
+- `tool_truncation_recovery` (which repairs truncation) **cannot fix it**: nothing was truncated.
 
-网关用客户端请求里的 `tools[].input_schema.required`，在 `tool_stream_align_failure`
-（默认开）下对 **Kiro 形态** 参数做存在性校验：缺字段则置 `INVALID_TOOL_INPUT`、
-**不下发**这条 partial_json，让客户端整轮重试。不连坐号。
+Using `tools[].input_schema.required` from the client request, the gateway performs presence validation on **Kiro-form** parameters under `tool_stream_align_failure` (enabled by default). If a field is missing, it marks the input as `INVALID_TOOL_INPUT` and **does not send** that `partial_json`, causing the client to retry the entire turn. It does not mark the session number as failed.
 
-**口径铁律（2026-08-21 P0-1）**：`tool_required_fields` 的键和 required 名都是
-发给模型的 Kiro 形态（`fs_write` / `path`+`text`）。必须在
-`map_tool_input_from_kiro` **之前**校验。先还原成 `file_path`/`content` 再按
-`path`/`text` 查，默认配置下 Write/Edit/Read/Glob/Grep/LS 会全部被误杀。
-`fail_bug_c_if_missing` 钉在 stop 分支与截断兜底两处；`flush_tool_input` 不再做 Bug C。
-具名回归：`bug_c_mapped_builtin_tools_complete_kiro_params_do_not_fail`、
-`bug_c_bash_missing_command_still_fails`。
+**Strict policy (2026-08-21 P0-1)**: The keys in `tool_required_fields` and the names in `required` are the Kiro-form names sent to the model (`fs_write` / `path` + `text`). Validation must occur **before** `map_tool_input_from_kiro`. If the input is first converted back to `file_path`/`content` and then checked against `path`/`text`, the default configuration will incorrectly reject Write/Edit/Read/Glob/Grep/LS.
+`fail_bug_c_if_missing` is applied in both the stop branch and the truncation fallback. `flush_tool_input` no longer handles Bug C.
+Named regressions: `bug_c_mapped_builtin_tools_complete_kiro_params_do_not_fail`,
+`bug_c_bash_missing_command_still_fails`.
 
-> 2026-08-23 **v1.2.1**：重组 miss 不下发空 `tool_use`；空 `assembled` 当 `{}`；
-> websearch 认 `web_search` 或 `WebSearch`。v1.2.0 仍是 P0-1 stop 口径。
+> 2026-08-23 **v1.2.1**: Reorganized misses no longer send an empty `tool_use`; empty `assembled` is treated as `{}`; websearch accepts `web_search` or `WebSearch`. v1.2.0 still uses the P0-1 stop policy.
 
 ---
 
-## Bug A：为什么客户端一坏就报错，而不自我修复
+## Bug A: Why the client reports an error instead of repairing the input
 
-对着 Claude Code 客户端源码（2.1.207）逐行坐实：客户端拿到累积的 `partial_json` 后
-**直接 `JSON.parse`，不做任何修复**（仅剥 BOM）。parse 失败即包成
-`{__unparsedToolInput:{raw,len}}`，渲染成 `Invalid tool parameters`。客户端源码里明列三类成因：
+A line-by-line inspection of the Claude Code client source (2.1.207) confirms that after receiving accumulated `partial_json`, the client **calls `JSON.parse` directly and performs no repair** (it only strips the BOM). If parsing fails, it wraps the result as
+`{__unparsedToolInput:{raw,len}}` and renders `Invalid tool parameters`. The client source explicitly lists three causes:
 
-1. **未转义反斜杠**——如 Windows 路径 `C:\Users`（`\U` 是 JSON 非法转义）。
-2. **未转义控制符**——真实换行/制表符混进字符串值。
-3. **截断输出**——流被中途切断，缺尾部 `"` / `}` / `]`，或 `\uXXXX` 只到一半。
+1. **An unescaped backslash**, such as the Windows path `C:\Users` (`\U` is an invalid JSON escape).
+2. **An unescaped control character**, such as a literal newline or tab inside a string value.
+3. **Truncated output**, where the stream ends prematurely and lacks a closing `"` / `}` / `]`, or a `\uXXXX` escape is only partially emitted.
 
-对应的官方 issue（#20015 / #29715 / #69522 …）全部 **Open / not-planned**——官方不修。
-这些请求经过 KiroStudio 时，我们在**发给客户端之前**把坏 JSON 修好，客户端就能 parse 成功。
-
----
-
-## KiroStudio 的修复层（`src/anthropic/stream.rs`）
-
-四道处理，从根治到可观测，逐层兜底：
-
-### ④ JSON 修复层 `repair_tool_json`（默认**开**，纯增益）
-
-两层修复，**只在 `serde_json::from_str` 已失败时才介入**：
-
-1. **字符级** `repair_json_char_level`：状态机扫描，只修**字符串字面量内部**的非法转义
-   （`\U`/`\x` 等降级成字面 `\\`）和裸控制符（转义成 `\n`/`\t`/`\uXXXX`），结构字符原样不动。
-2. **结构级** `repair_json_structure`：补全截断——未闭合的 `"` / `{` / `[` 按栈逆序补齐。
-
-**铁律**（安全契约，保证"最坏情况 == 不开修复"）：
-
-- 只在 JSON 已非法时调用——合法 JSON 永不进入，对正常流零影响。
-- 修复后**强制复验** `from_str`：通过才用，修不好返回 `None` 退回原样透传。
-- 只修字符级噪声/结构截断，**绝不臆测语义**、不碰合法转义（`\t`/`\n` 即使可能不符模型
-  本意也不动，碰了会破坏正常场景）。
-
-### ② 拼装非法对齐失败态（默认**开**）
-
-流式工具参数拼成非法 JSON 且修复层也修不好时，把本次置为失败态（与非流式一致，不再静默
-记成功）。**绝不 `report_failure` 连坐号**（工具非法 ≠ 号坏）。
-
-### ③ 工具错误如实暴露客户端（默认**开**，与 ② 配对）
-
-修复层修不好时**不发坏 JSON**，改发明确的 SSE `error` 让客户端退避重试，而不是让它拿坏
-参数报 `Invalid tool parameters`。
-
-> ②③ 必须配对：② 只负责"标失败态"（记账正确），③ 才负责"不把坏 JSON 发出去"。
-> 单开 ② 留 ③ 关，坏 JSON 照样发给客户端。
-
-### ⑤ 截断跨轮恢复（默认**关**——改变对话流程）
-
-仅当修复层④也补不回（真截断，缺整段值）且归因为截断时：不发半截参数（半截会被客户端当
-完整调用执行，更危险），改置失败态让客户端**重试整轮**。默认关，因为它把"发半截"变成
-"整轮失败重试"，改变对话流程，需按需开启。
-
-### 附：截断诊断归因（纯可观测）
-
-`classify_tool_json_defect` 对每个修不好的串按责任方归因——`truncated`（帧丢失/上游截断）
-/ `illegal_chars`（模型侧非法转义或裸控制符）/ `truncated_and_illegal` / `malformed`——
-只写日志（`warn` + `KIRO_TOOL_TRACE`），**绝不进控制流**，服务于"修不好的残留到底是谁的
-责任"定位真因。
+The corresponding official issues (#20015 / #29715 / #69522 …) are all **Open / not-planned**. The official implementation will not fix them.
+When these requests pass through KiroStudio, we repair the invalid JSON **before sending it to the client**, allowing the client to parse it successfully.
 
 ---
 
-## 架构天然优势
+## KiroStudio’s repair layers (`src/anthropic/stream.rs`)
 
-KiroStudio「缓冲到 stop 一次性发单个 delta」（0.6.7 起）的设计，正是官方 issue #69085
-报告者建议的修法（don't forward truncated/partial），**天然规避了客户端 accumulator
-shear**。修复层再补"上游发来就坏"的字符级噪声，形成完整防线。
+Four processing layers provide fallbacks from permanent repair to observability:
+
+### ④ JSON repair layer `repair_tool_json` (enabled by default, strictly additive)
+
+Two repair stages intervene **only after `serde_json::from_str` has already failed**:
+
+1. **Character-level** `repair_json_char_level`: A state-machine scan that repairs only invalid escapes inside **string literals**
+   (`\U`/`\x`, etc., converted to literal `\\`) and raw control characters (escaped as `\n`/`\t`/`\uXXXX`). Structural characters are left unchanged.
+2. **Structure-level** `repair_json_structure`: Completes truncated structures by closing unclosed `"`, `{`, and `[` in reverse stack order.
+
+**Strict guarantees** (the safety contract ensures that “worst case = repair disabled”):
+
+- It runs only when the JSON is already invalid. Valid JSON never enters the repair path, so normal streams are unaffected.
+- The result is always revalidated with `from_str`. Only a successful parse is used. If repair fails, it returns `None` and passes the original input through unchanged.
+- It repairs only character-level noise and structural truncation. It **never guesses semantics** and never modifies valid escapes (`\t`/`\n` remain unchanged even if they might not reflect the model’s intent, because changing them could break normal cases).
+
+### ② Assemble an invalid-alignment failure state (enabled by default)
+
+If streamed tool parameters assemble into invalid JSON and the repair layer cannot fix them, the current request is marked as failed. This matches non-streaming behavior and prevents it from being silently recorded as successful. **It never marks the session number as failed** (invalid tool input is not an invalid session).
+
+### ③ Expose tool errors accurately to the client (enabled by default, paired with ②)
+
+If the repair layer cannot fix the input, KiroStudio **does not send invalid JSON**. Instead, it sends an explicit SSE `error`, allowing the client to back off and retry rather than report `Invalid tool parameters` after receiving malformed parameters.
+
+> ② and ③ must be enabled together. ② only marks the request as failed for accounting purposes; ③ prevents the invalid JSON from being sent.
+> If ② is enabled while ③ is disabled, the invalid JSON is still sent to the client.
+
+### ⑤ Cross-turn truncation recovery (disabled by default because it changes the conversation flow)
+
+This applies only when layer ④ cannot restore the input (true truncation with an entire value missing) and the cause is attributed to truncation. Instead of sending partial parameters (which the client may execute as a complete call and which is more dangerous), it marks the request as failed so the client **retries the entire turn**. It is disabled by default because it changes “send a partial call” into “fail and retry the entire turn.”
+
+### Appendix: Truncation diagnosis and attribution (observability only)
+
+`classify_tool_json_defect` attributes each unrepairable string to a cause: `truncated` (lost frame/upstream truncation)
+ / `illegal_chars` (model-side invalid escapes or raw control characters) / `truncated_and_illegal` / `malformed`.
+It writes only to logs (`warn` + `KIRO_TOOL_TRACE`) and **never affects control flow**. This helps identify who is responsible for the remaining unrepairable cases.
 
 ---
 
-## 如何验证（测的是 Bug A，不是 Bug B）
+## Architectural advantage
 
-**不能**用"让某个 AI 助手在中文对话里调工具、看它抽不抽风"来验证——那测的是 Bug B
-(#70544)，与 KiroStudio 无关。正确的验证：
-
-1. **单元测试**（`cargo test --bin kirostudio`，已随发布跑绿）：
-   - `test_repair_windows_path_backslash`——`C:\Users\…` 反斜杠路径修成合法 JSON。
-   - `test_repair_bare_control_chars`——裸换行/制表符转义成 `\n`/`\t`。
-   - `test_repair_truncated_structure`——截断补全 `"` / `}`。
-   - `test_repair_truncated_unicode_escape`——半截 `\uXXXX` 降级修复。
-   - `test_repair_noop_on_valid_json`——合法 JSON 往返语义不变（幂等安全网）。
-   - `test_classify_defect_*` / `test_should_recover_truncation_decision`——归因与恢复判据。
-2. **端到端**：真实 Claude Code 客户端把 `base_url` 指向 KiroStudio，触发一次
-   参数含 `\U` 的工具调用，观察它**不再报** `Invalid tool parameters`。
+KiroStudio’s design of “buffer until stop, then send one delta” (since 0.6.7) is exactly the fix recommended by the reporter of official issue #69085 (“don't forward truncated/partial”), which **naturally avoids client accumulator shear**. The repair layer then handles character-level noise already present in upstream output, forming a complete defense.
 
 ---
 
-## 开关一览（设置页 → 基础 → 工具调用容错，均热更即时生效）
+## How to verify (test Bug A, not Bug B)
 
-| 开关 | 默认 | 作用 |
-| --- | --- | --- |
-| JSON 修复层 | **开** | 根治：坏 JSON 修成合法再发（Bug A 主力） |
-| 拼装非法对齐失败态 | **开** | 修不好时标失败态，不静默记成功 |
-| 工具错误如实暴露客户端 | **开** | 修不好时不发坏 JSON，改发 SSE error 让客户端重试 |
-| 清洗泄漏控制 token | **开** | 剥离模型泄漏进文本行首的控制 token（course/課 粘连） |
-| 截断跨轮恢复 | **关** | 真截断且修不回时置失败态让客户端重试整轮（改对话流程） |
-| 工具描述字符上限 | 10000 | 入站工具 description 超长按字符边界安全截断 |
+**Do not** verify this by having an AI assistant call a tool in a Chinese conversation and observing whether it behaves erratically. That tests Bug B
+(#70544), which is unrelated to KiroStudio. The correct verification methods are:
+
+1. **Unit tests** (`cargo test --bin kirostudio`, already passing in the release pipeline):
+   - `test_repair_windows_path_backslash`: Converts the backslashes in `C:\Users\…` into valid JSON.
+   - `test_repair_bare_control_chars`: Escapes raw newlines/tabs as `\n`/`\t`.
+   - `test_repair_truncated_structure`: Completes truncated `"` / `}`.
+   - `test_repair_truncated_unicode_escape`: Repairs a partial `\uXXXX` escape.
+   - `test_repair_noop_on_valid_json`: Preserves valid JSON semantics on round trip (idempotent safety net).
+   - `test_classify_defect_*` / `test_should_recover_truncation_decision`: Attribution and recovery criteria.
+2. **End to end**: Point the real Claude Code client’s `base_url` at KiroStudio, trigger a tool call with a parameter containing `\U`, and verify that it **no longer reports** `Invalid tool parameters`.
+
+---
+
+## Settings overview (Settings → General → Tool-call fault tolerance; all changes take effect immediately through hot reload)
+
+| Setting                                 | Default | Function                                                                                                                          |
+|-----------------------------------------|---------|-----------------------------------------------------------------------------------------------------------------------------------|
+| JSON repair layer                       | **On**  | Permanent fix: repair invalid JSON before sending it (primary fix for Bug A)                                                      |
+| Invalid-alignment failure state         | **On**  | Marks unrepairable input as failed instead of silently recording success                                                          |
+| Accurately expose tool errors to client | **On**  | Does not send invalid JSON; sends an SSE error so the client can retry                                                            |
+| Strip leaked control tokens             | **On**  | Removes control tokens leaked by the model at the beginning of text lines (`course/control-token` concatenation)                             |
+| Cross-turn truncation recovery          | **Off** | When truncation cannot be repaired, marks the request as failed so the client retries the entire turn (changes conversation flow) |
+| Tool description character limit        | 10000   | Safely truncates oversized inbound tool descriptions at a character boundary                                                      |

@@ -1,39 +1,34 @@
-# 备份与密钥安全
+# Backup and Key Security
 
-> 本文档约束**备份策略**,不涉及运维脚本改动——只说明安全边界与应遵循的规则。
+> This document defines the **backup policy** and does not cover operational script changes. It only describes the security boundaries and rules to follow.
 
-## 现状
+## Current State
 
-- `credentials.json` / `trash.json` 可开启 at-rest 加密(`encrypt_credentials_at_rest` 配置)。
-- 加密密钥 `.at_rest.key`(32 字节,0600)与凭据文件**同目录**、独立成文件(`src/common/secret_store.rs`)。
-- 数据位置:Linux 走 cwd/exe 目录逻辑(默认 `credentials.json` 所在目录);Windows 为 `<exe>/KiroStudio-data/`。
+- `credentials.json` / `trash.json` can enable at-rest encryption (`encrypt_credentials_at_rest` configuration).
+- The encryption key, `.at_rest.key` (32 bytes, 0600), is stored in a separate file (`src/common/secret_store.rs`) **in the same directory** as the credentials file.
+- Data location: on Linux, the cwd/executable directory logic is used (by default, the directory containing `credentials.json`); on Windows, it is `<exe>/KiroStudio-data/`.
 
-## 核心风险:密钥与密文同进备份包 = 备份泄露即凭据全解
+## Core Risk: Including the Key and Ciphertext in the Same Backup Package Means a Backup Leak Exposes All Credentials
 
-at-rest 加密的设计前提是「密文被单独拷走解不开」。但**整目录打包备份**会把 `.at_rest.key`
-和密文一起带走——此时加密形同虚设,备份泄露 = access_token/refresh_token/api_key/proxy_password
-全部可解密复用。
+At-rest encryption assumes that copied ciphertext cannot be decrypted by itself. However, an **entire-directory backup** includes `.at_rest.key` together with the ciphertext. In that case, encryption provides no effective protection: a leaked backup allows all access tokens, refresh tokens, API keys, and proxy passwords to be decrypted and reused.
 
-## 规则
+## Rules
 
-1. **密钥必须独立于凭据备份**。备份包可以包含 `credentials.json`(密文),但 `.at_rest.key`
-   必须单独保管(如密码管理器),绝不允许进凭据备份包。
-2. **备份脚本排除 `.at_rest.key`**(若现有备份脚本是整目录打包,先加排除再备份)。
-3. **密钥丢失 = 密文永久解不开**。删除/迁移密钥前,先通过设置页导出**明文**凭据(导出走明文,
-   与 at-rest 加密无关),再重新导入。
-4. **Windows 无 ACL 保护**:NTFS 限制下密钥文件权限收紧是 no-op,任何本地进程可读,
-   备份前务必确认 `.at_rest.key` 是否被带进包。
+1. **The key must be kept separate from credential backups.** A backup package may contain `credentials.json` (ciphertext), but `.at_rest.key` must be stored separately, such as in a password manager, and must never be included in a credential backup package.
+2. **Backup scripts must exclude `.at_rest.key`**. If an existing backup script packages the entire directory, add the exclusion before creating the backup.
+3. **If the key is lost, the ciphertext can never be decrypted.** Before deleting or migrating the key, export the **plaintext** credentials through the Settings page, then import them again. The export uses plaintext and is unrelated to at-rest encryption.
+4. **Windows has no ACL protection**: under NTFS restrictions, tightening the key file permissions is a no-op, and any local process can read the file. Before creating a backup, always confirm whether `.at_rest.key` is included in the package.
 
-## 泄露场景对照
+## Leak Scenario Comparison
 
-| 场景 | 是否失守 | 说明 |
-| --- | --- | --- |
-| 密文文件被单独拷走/误传 | 否 | 机器绑定 + 密钥分离,解不开 |
-| 整目录备份/硬盘送修/打包误传(含密钥) | **是** | 密钥与密文同包,等于明文 |
-| 本机进程读取(Windows 或同账号进程) | 是 | 设计边界:at-rest 不抗本机攻击者 |
+| Scenario                                                                                 | Compromised | Description                                                                  |
+|------------------------------------------------------------------------------------------|-------------|------------------------------------------------------------------------------|
+| Ciphertext file copied or sent by mistake                                                | No          | Machine binding and key separation prevent decryption                        |
+| Entire-directory backup, disk repair, or accidental package transfer (including the key) | **Yes**     | The key and ciphertext are in the same package, equivalent to plaintext      |
+| Read by a local process (Windows or a process under the same account)                    | Yes         | Design boundary: at-rest encryption does not protect against local attackers |
 
-## 相关文件
+## Related Files
 
-- `src/common/secret_store.rs` — at-rest 加密实现与密钥文件管理
-- `src/model/config.rs` — `encrypt_credentials_at_rest` 开关
-- 前端 adminKey 会话存储说明见 `admin-ui/src/lib/storage.ts`(sessionStorage,关标签即清)
+- `src/common/secret_store.rs` — at-rest encryption implementation and key file management
+- `src/model/config.rs` — `encrypt_credentials_at_rest` toggle
+- Frontend adminKey session storage details: `admin-ui/src/lib/storage.ts` (sessionStorage, cleared when the tab closes).

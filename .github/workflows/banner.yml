@@ -1,8 +1,8 @@
 name: banner
 
 # Regenerates docs/assets/banner*.svg from repo-kit.toml and patches the
-# dwgx-banner block in README.md. The generator is fetched from dwgx/DWGX at run
-# time, so this repository keeps no copy of it and upgrades come from there.
+# kiro-studio-banner block in README.md. The generator is fetched from dwgx/DWGX at
+# run time, so this repository keeps no copy of it and upgrades come from there.
 #
 # The schedule stays off until a manual run has been watched go green: a failing
 # schedule means one email per repository, and a broken generator fails loudly.
@@ -51,13 +51,13 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python /tmp/repokit/build.py "${GITHUB_REPOSITORY#*/}" \
-            --toml repo-kit.toml --out . --flat --inject
+            --toml repo-kit.toml --out . --flat
 
       - name: commit
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add README.md docs/assets
+          git add docs/assets
           git diff --cached --quiet && echo "no changes" && exit 0
           git commit -m "chore: refresh banner"
           git pull --rebase origin "$GITHUB_REF_NAME"

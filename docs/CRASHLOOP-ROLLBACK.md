@@ -1,112 +1,110 @@
-# 容器部署崩溃循环（crashloop）回滚流程
+# Container Crashloop Rollback Procedure
 
-> 本仓同时维护两套部署形态：仓库根 `docker-compose.yml`（容器，默认 8990）
-> 与 `deploy/` 的 systemd 脚本（线上 `/opt/skiapi` 现状）。本文件分别给出
-> 两套的崩溃循环判定、回滚资产与操作步骤，全部以本仓实际脚本为准。
+> This repository maintains two deployment forms: the `docker-compose.yml` at the repository root (containers, default port 8990)
+> and the systemd scripts under `deploy/` (the current production setup at `/opt/skiapi`). This document describes
+> the crashloop criteria, rollback assets, and procedures for both forms, based entirely on the actual scripts in this repository.
 
-## 1. 判定标准：怎么算 crashloop
+## 1. Criteria: What Counts as a Crashloop
 
-**容器（compose）**：`restart: unless-stopped` 会无限重启，新版启动即崩时
-表现为「容器反复 Restarting」。判定三要素：
+**Containers (compose)**: `restart: unless-stopped` restarts the container indefinitely. When the new version crashes immediately,
+it appears as the container repeatedly showing `Restarting`. The determination has three elements:
 
 ```bash
-# 1) 重启计数持续增长（间隔几十秒看两次）
+# 1) The restart count continues increasing (check twice, several dozen seconds apart)
 docker inspect kirostudio --format '{{.RestartCount}}'
 
-# 2) 状态长期不健康（healthcheck 30s 间隔 x 3 次重试，失败约 90s 后标 unhealthy）
+# 2) The status remains unhealthy (the healthcheck runs at 30s intervals x 3 retries and becomes unhealthy after about 90s of failures)
 docker compose ps
 
-# 3) 日志尾部反复出现同一崩溃点（每次重启日志尾部相同）
+# 3) The same crash point repeatedly appears at the end of the logs (the log tail is identical after each restart)
 docker logs --tail 50 kirostudio
 ```
 
-注意：**「进程活着但行为劣化」不算此处的 crashloop**（端口有人监听、探针
-200/401 都过），那是 `deploy-watchdog.sh` 的管辖范围（见 §4）。
+Note: **“The process is alive but its behavior has degraded” does not count as a crashloop here** (a port is listening, and probes
+returning 200/401 both pass). That falls under `deploy-watchdog.sh` (see §4).
 
-**systemd 部署**：`deploy/rollback-guard.sh`（ExecStartPre）+ 进程侧
-`common::health_marker` 的计数语义：
+**systemd deployment**: The counting semantics are provided by `deploy/rollback-guard.sh` (`ExecStartPre`) together with the process-side
+`common::health_marker`:
 
-- 每次启动前 `.boot_attempts` 计数器 +1；进程 bind 成功后清零。
-- 只有「连 bind 都到不了就崩」的启动才让计数跨重启累积——健康后正常
-  一键重启不会误判。
-- 判定：存在 `kirostudio.bak`（有可回滚的旧版）且计数 >= 阈值（默认 3，
-  RestartSec=3 下约 10s 攒够）→ 认定新版启动即崩，自动回滚。
-- systemd 层还有二级止损：`StartLimitIntervalSec=60` / `StartLimitBurst=10`
-  （install-service.sh 写入单元）。
+- Before each startup, the `.boot_attempts` counter increases by 1; it is reset after the process successfully binds.
+- Only a startup that crashes before it can bind causes the count to accumulate across restarts. A normal manual restart after a healthy state
+  does not trigger a false positive.
+- Criteria: if `kirostudio.bak` exists (an older version is available for rollback) and the count is >= the threshold (3 by default;
+  with `RestartSec=3`, it takes about 10s to reach the threshold), the new version is considered to crash on startup and an automatic rollback occurs.
+- systemd also provides a secondary safeguard: `StartLimitIntervalSec=60` / `StartLimitBurst=10`
+  (written into the unit by `install-service.sh`).
 
-## 2. 回滚资产盘点（升级前就该知道在哪）
+## 2. Rollback Asset Inventory (Know Where They Are Before Upgrading)
 
-| 资产 | 位置 | 语义 |
-| --- | --- | --- |
-| 旧配置/凭据 | compose 卷 `./config`（宿主目录，挂 `/app/config`） | 升级只换镜像/重建，卷不动 → 旧 `config.json`、`credentials.json` 天然还在 |
-| 用量数据 | compose 卷 `./data`（挂 `/app/data`，`traces.db`、`usage-*.jsonl`） | 重建容器不丢，回滚无需处理 |
-| 配置 .bak | `./config/config.json.bak`（.bak.1/.bak.2） | 进程内 `rotate_config_backup` 写盘前轮换，保留 3 份，**只含 config.json 本体** |
-| 二进制 .bak（systemd） | `kirostudio.bak`（deploy.sh 轮换保留 5 份）、`kirostudio.bak.N` | 部署脚本维护的旧版二进制 |
-| 二进制 .prev（hotswap） | `/opt/kirostudio/bin/kirostudio.prev` | hotswap.sh 换入新二进制前备份，交接失败自动用它回滚，回滚后仍保留 |
+| Asset                         | Location                                                                                     | Meaning                                                                                                                                 |
+|-------------------------------|----------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------|
+| Old configuration/credentials | compose volume `./config` (host directory, mounted at `/app/config`)                         | The upgrade only replaces/rebuilds the image; the volume is untouched, so the old `config.json` and `credentials.json` remain available |
+| Usage data                    | compose volume `./data` (mounted at `/app/data`, containing `traces.db` and `usage-*.jsonl`) | Rebuilding the container does not lose it; no special handling is needed for rollback                                                   |
+| Configuration .bak            | `./config/config.json.bak` (`.bak.1`/`.bak.2`)                                               | `rotate_config_backup` rotates these before writing to disk, retaining 3 copies; **contains only the `config.json` file itself**        |
+| Binary .bak (systemd)         | `kirostudio.bak` (the deployment script rotates and retains 5 copies), `kirostudio.bak.N`    | Older binaries maintained by the deployment script                                                                                      |
+| Binary .prev (hotswap)        | `/opt/kirostudio/bin/kirostudio.prev`                                                        | Backed up before `hotswap.sh` installs the new binary; automatically used for rollback if handoff fails, and retained after rollback    |
 
-密钥注意：`.at_rest.key` 与凭据**同目录**（配置目录，非数据目录），
-任何「整目录打包」的备份必须排除它，见 `docs/SECURITY-BACKUP.md`。
+Key note: `.at_rest.key` is in the **same directory** as the credentials (the configuration directory, not the data directory).
+Any backup that packages the entire directory must exclude it; see `docs/SECURITY-BACKUP.md`.
 
-## 3. 容器（compose）回滚步骤
+## 3. Container (compose) Rollback Steps
 
-前置：确认 `./data` 与 `./config` 两个卷都在（升级前核对清单的第一条）。
+Prerequisite: Confirm that both `./data` and `./config` volumes are present (the first item on the pre-upgrade checklist).
 
-**停新起旧（最常见，镜像本身没问题、只是配置/启动参数不对）**：
+**Stop the new version and start the old version (most common case; the image itself is fine, but the configuration or startup parameters are wrong)**:
 
 ```bash
 docker compose stop
-# 把 image 指回上一版本 tag（升级前构建时按版本打 tag，如 kirostudio:2026-08-14）
-# 或本地留了旧镜像：docker tag kirostudio:last-known-good kirostudio:latest
+# Point image back to the previous version tag (tag builds by version before upgrading, such as kirostudio:2026-08-14)
+# Or, if the old image was kept locally: docker tag kirostudio:last-known-good kirostudio:latest
 docker compose up -d
 ```
 
-**恢复配置 .bak（若崩溃根因是配置被改坏）**：
+**Restore the configuration .bak (if the crash was caused by a corrupted configuration)**:
 
 ```bash
-# W2 写盘前会把旧配置轮换成 .bak/.bak.1/.bak.2（config 目录内，容器内外同见）
+# Before writing, W2 rotates the old configuration to .bak/.bak.1/.bak.2 (in the config directory, visible both inside and outside the container)
 cp ./config/config.json.bak ./config/config.json
 docker compose restart
-# 或直接删掉坏配置让服务以默认值引导后从设置页重配
+# Or simply delete the bad configuration and let the service initialize with defaults, then reconfigure it from the settings page
 ```
 
-**重建镜像（镜像构建产物坏了/代码问题，需回到旧代码）**：
+**Rebuild the image (if the image build artifact is broken or the code is faulty; return to the old code)**:
 
 ```bash
 docker compose stop
-docker compose build --no-cache   # 重建的是当前代码；要回旧代码须在旧 commit 的
-                                  # 独立 worktree 下构建并打旧 tag，再 up -d
+docker compose build --no-cache   # This rebuilds the current code; to return to the old code, build and tag it in a
+                                  # separate worktree at the old commit, then run up -d
 docker compose up -d
 ```
 
-> 回旧代码用 `git worktree add` 另起目录构建，或直接用上一版本镜像 tag（就地 checkout 切来切去容易乱）。
+> To return to the old code, use `git worktree add` to create another directory for the build, or use the previous version's image tag directly (switching commits in place can easily cause confusion).
 
-**验证恢复**：
+**Verify recovery**:
 
 ```bash
 docker compose ps                    # healthy
 curl -s http://127.0.0.1:8990/healthz   # sqlite_writable=true
-curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8990/v1/models  # 200 或 401
+curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8990/v1/models  # 200 or 401
 ```
 
-## 4. systemd 部署（线上现状）回滚
+## 4. systemd Deployment (Current Production Setup) Rollback
 
-已有成套机制，正常情况下不需要人工动作：
+A complete mechanism is already in place, so manual action is normally unnecessary:
 
-- **自动**：`rollback-guard.sh`（ExecStartPre）检测到 crashloop 后把坏版改名
-  `kirostudio.failed.<时间戳>` 留证，用 `kirostudio.bak` 覆盖回旧版、删 .bak、
-  清零计数，本次 ExecStart 随即拉起旧版。fail-safe：缺 .bak / 首次部署 /
-  读计数失败一律放行启动，守卫绝不挡住服务。
-- **hotswap.sh 语义**：零空窗交接失败时自动 `install` 回滚 `.prev` 并保留
-  回滚点；`/opt/kirostudio/bin/kirostudio.prev` 是手动的回滚点（`kirostudio-update
-  rollback` 也依赖它）。
-- **deploy.sh**：健康检查失败（/admin 200 + /v1/models 200|401 + 运行进程
-  md5 校验）自动用 `.bak` 恢复为 `${BIN}.rollback` 并重启，仍不健康才需要
-  人工介入。
-- **deploy-watchdog.sh**：交接后持续观测，panic 计数 >0 / 进程不在 /
-  端口无人监听 / 网关侧成功率下降超容忍值（剔除上游归因）任一命中即调
-  hotswap 回滚到指定回滚点。
+- **Automatic**: When `rollback-guard.sh` (`ExecStartPre`) detects a crashloop, it renames the faulty version to
+  `kirostudio.failed.<timestamp>` for evidence, replaces it with `kirostudio.bak`, deletes `.bak`, and resets the counter.
+  The current `ExecStart` then starts the old version. Fail-safe behavior: if `.bak` is missing, this is the first deployment,
+  or reading the counter fails, startup is allowed to proceed; the guard never blocks the service.
+- **`hotswap.sh` semantics**: If zero-downtime handoff fails, it automatically runs `install` to restore `.prev` and retains
+  the rollback point; `/opt/kirostudio/bin/kirostudio.prev` is the manual rollback point (also used by `kirostudio-update
+  rollback`).
+- **`deploy.sh`**: If health checks fail (`/admin` 200 + `/v1/models` 200|401 + an MD5 check of the running process),
+  it automatically restores `.bak` as `${BIN}.rollback` and restarts. Manual intervention is required only if the service remains unhealthy.
+- **`deploy-watchdog.sh`**: Continues monitoring after handoff. If any of the following occurs, it invokes hotswap rollback to the specified rollback point:
+  the panic count is >0, the process is absent, no process is listening on the port, or the success rate on the gateway side drops beyond the tolerance threshold (excluding upstream-attributed failures).
 
-人工回滚兜底：
+Manual rollback fallback:
 
 ```bash
 sudo systemctl stop kirostudio
@@ -114,25 +112,20 @@ sudo cp -a /opt/kirostudio/bin/kirostudio.prev /opt/kirostudio/bin/kirostudio
 sudo systemctl start kirostudio
 ```
 
-## 5. 预防（从根上减少 crashloop）
+## 5. Prevention (Reduce Crashloops at the Source)
 
-- HEALTHCHECK 探 `/v1/models`：200 与 401 都算健康（401 说明连接建立、路由
-  命中、鉴权拦截都正常）。不探 `/admin`（重、且需 adminApiKey）。
-- `GET /healthz` 未鉴权探活：`sqlite_writable` 反映用量统计可用性。
-- hotswap.sh 双预检：`--version` 能跑 + 二进制含 SO_REUSEPORT，提前拦住
-  必败的交接。
-- bluegreen.sh：新二进制先在临时端口 8995 用主配置副本验证，人工确认才
-  promote。
-- 升级前核对清单：确认 `./data` 与 `./config` 挂载 → 构建/拉取 → `docker
-  compose ps` 看 healthy → `/healthz` 看 sqlite_writable。
+- HEALTHCHECK probes `/v1/models`: both 200 and 401 count as healthy (401 means the connection was established, the route was reached, and authentication blocked the request as expected). It does not probe `/admin` (which is heavyweight and requires `adminApiKey`).
+- `GET /healthz` is an unauthenticated liveness probe; `sqlite_writable` indicates whether usage tracking is available.
+- `hotswap.sh` performs two prechecks: `--version` must run successfully, and the binary must contain SO_REUSEPORT. These checks block handoffs that are certain to fail.
+- `bluegreen.sh`: The new binary is first validated on temporary port 8995 using a copy of the main configuration, and is promoted only after manual confirmation.
+- Pre-upgrade checklist: confirm the `./data` and `./config` mounts → build/pull → check `docker compose ps` for healthy → check `sqlite_writable` through `/healthz`.
 
-## 6. 备份与密钥注意事项
+## 6. Backup and Key Considerations
 
-- 本仓 deploy/ 下**没有独立的备份脚本**：systemd 侧的备份是二进制的
-  `.bak` 轮换，容器侧的数据备份就是卷本身（`./data`、`./config`）。
-- `config.json.bak` 轮换（W2 进程内）只含配置本体，不含凭据、不含
-  at-rest 密钥文件。
-- 密钥文件与凭据同目录（config 卷内）。**任何把 config 目录整目录打包
-  带走/上传的备份操作，必须先排除密钥文件**——密钥与密文同进备份包 =
-  备份泄露即凭据全解（详见 `docs/SECURITY-BACKUP.md`）。
-- 密钥丢失 = 密文永久解不开：迁移/删除前先在设置页导出明文凭据。
+- This repository has **no standalone backup script** under `deploy/`: on the systemd side, backups consist of rotated binary
+  `.bak` files; on the container side, the data backups are the volumes themselves (`./data`, `./config`).
+- `config.json.bak` rotation (performed inside the W2 process) contains only the configuration itself, not credentials or
+  the at-rest key file.
+- The key file and credentials are in the same directory (inside the config volume). **Any backup operation that packages
+  and transfers/uploads the entire config directory must exclude the key file first**. Backing up the key and ciphertext together means that a leaked backup exposes all credentials (see `docs/SECURITY-BACKUP.md`).
+- If the key is lost, the ciphertext can never be decrypted: export plaintext credentials from the settings page before migrating or deleting.

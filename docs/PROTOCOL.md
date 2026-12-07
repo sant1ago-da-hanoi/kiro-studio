@@ -1,82 +1,82 @@
-# Kiro 上游协议文档
+# Kiro Upstream Protocol Documentation
 
-> KiroStudio 与 Kiro 上游（AWS CodeWhisperer Streaming API）之间的通信协议规范。
+> Communication protocol specification between KiroStudio and the Kiro upstream (AWS CodeWhisperer Streaming API).
 
 ---
 
-## 1. AWS Event Stream 二进制帧格式
+## 1. AWS Event Stream Binary Frame Format
 
-Kiro 上游使用 **AWS Event Stream** 二进制协议传输流式响应。所有多字节整数均为 **Big Endian（网络字节序）**。
+Kiro uses the **AWS Event Stream** binary protocol to transmit streaming responses. All multi-byte integers use **Big Endian (network byte order)**.
 
-### 1.1 完整帧结构图
+### 1.1 Complete Frame Structure
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │                            MESSAGE FRAME                                     │
 ├──────────────┬──────────────┬──────────────┬──────────┬──────────┬──────────┤
 │ Total Length │ Header Length│ Prelude CRC  │ Headers  │ Payload  │ Msg CRC  │
-│   (4 bytes)  │   (4 bytes)  │   (4 bytes)  │  (变长)   │  (变长)   │ (4 bytes)│
+│   (4 bytes)  │   (4 bytes)  │   (4 bytes)  │  (variable)   │  (variable)   │ (4 bytes)│
 │   u32 BE     │   u32 BE     │   u32 BE     │          │          │  u32 BE  │
 └──────────────┴──────────────┴──────────────┴──────────┴──────────┴──────────┘
 │◄──────────── PRELUDE (12 bytes) ──────────►│                     │          │
 │                                             │                     │          │
-│◄─────────── Prelude CRC 校验范围 ──────────►│                     │          │
-│  (前 8 字节: total_length + header_length)  │                     │          │
+│◄─────────── Prelude CRC coverage ──────────►│                     │          │
+│  (first 8 bytes: total_length + header_length)  │                     │          │
 │                                                                              │
-│◄──────────────── Message CRC 校验范围 ──────────────────────────►│          │
-│  (整个消息除最后 4 字节)                                          │          │
+│◄──────────────── Message CRC coverage ──────────────────────────►│          │
+│  (entire message except the final 4 bytes)                          │          │
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
-### 1.2 Prelude（前导，固定 12 字节）
+### 1.2 Prelude (Fixed 12 Bytes)
 
-| 偏移 | 长度 | 字段 | 说明 |
-|------|------|------|------|
-| 0 | 4 | `total_length` | 整个消息帧的总字节数（含自身） |
-| 4 | 4 | `header_length` | Headers 区域的字节数 |
-| 8 | 4 | `prelude_crc` | 前 8 字节的 CRC32 校验值 |
+| Offset | Length | Field           | Description                                               |
+|--------|--------|-----------------|-----------------------------------------------------------|
+| 0      | 4      | `total_length`  | Total byte length of the message frame (including itself) |
+| 4      | 4      | `header_length` | Byte length of the Headers section                        |
+| 8      | 4      | `prelude_crc`   | CRC32 checksum of the first 8 bytes                       |
 
-**约束条件：**
-- `total_length` 最小值：16 字节（Prelude 12 + Message CRC 4）
-- `total_length` 最大值：16 MB (16,777,216 字节)
+**Constraints:**
+- `total_length` minimum: 16 bytes (12-byte Prelude + 4-byte Message CRC)
+- `total_length` maximum: 16 MB (16,777,216 bytes)
 - `payload_length = total_length - 12 - header_length - 4`
 
-### 1.3 Headers（变长）
+### 1.3 Headers (Variable Length)
 
-Headers 紧跟 Prelude 之后，总字节数由 `header_length` 指定。
+Headers immediately follow the Prelude. The total byte length is specified by `header_length`.
 
-**单个 Header 格式：**
+**Individual Header Format:**
 
 ```
 ┌────────────┬──────────┬───────────┬────────────┐
 │ Name Length│   Name   │Value Type │   Value    │
-│  (1 byte)  │(变长UTF-8)│ (1 byte)  │  (变长)     │
+│  (1 byte)  │(variable UTF-8)│ (1 byte)  │  (variable)     │
 └────────────┴──────────┴───────────┴────────────┘
 ```
 
-**10 种值类型（HeaderValueType）：**
+**10 Value Types (HeaderValueType):**
 
-| 类型ID | 名称 | 值编码 | 大小 |
-|--------|------|--------|------|
-| 0 | BoolTrue | 无额外数据 | 0 |
-| 1 | BoolFalse | 无额外数据 | 0 |
-| 2 | Byte | 1 字节有符号整数 (i8) | 1 |
-| 3 | Short | 2 字节有符号整数 (i16 BE) | 2 |
-| 4 | Integer | 4 字节有符号整数 (i32 BE) | 4 |
-| 5 | Long | 8 字节有符号整数 (i64 BE) | 8 |
-| 6 | ByteArray | u16 长度前缀 + 原始字节 | 2 + N |
-| 7 | String | u16 长度前缀 + UTF-8 字符串 | 2 + N |
-| 8 | Timestamp | 8 字节有符号整数 (i64 BE，毫秒) | 8 |
-| 9 | UUID | 16 字节固定 | 16 |
+| Type ID | Name      | Value Encoding                     | Size  |
+|---------|-----------|------------------------------------|-------|
+| 0       | BoolTrue  | No additional data                 | 0     |
+| 1       | BoolFalse | No additional data                 | 0     |
+| 2       | Byte      | 1-byte signed integer (i8)         | 1     |
+| 3       | Short     | 2-byte signed integer (i16 BE)     | 2     |
+| 4       | Integer   | 4-byte signed integer (i32 BE)     | 4     |
+| 5       | Long      | 8-byte signed integer (i64 BE)     | 8     |
+| 6       | ByteArray | u16 length prefix + raw bytes      | 2 + N |
+| 7       | String    | u16 length prefix + UTF-8 string   | 2 + N |
+| 8       | Timestamp | 8-byte signed integer (i64 BE, ms) | 8     |
+| 9       | UUID      | 16 bytes fixed                     | 16    |
 
-**AWS 标准 Header 键：**
-- `:message-type` — 消息类型 (`"event"` / `"exception"` / `"error"`)
-- `:event-type` — 事件类型 (`"messageStart"` / `"contentBlockDelta"` 等)
-- `:content-type` — 载荷格式（通常 `"application/json"`）
+**AWS Standard Header Keys:**
+- `:message-type` — Message type (`"event"` / `"exception"` / `"error"`)
+- `:event-type` — Event type (`"messageStart"` / `"contentBlockDelta"`, etc.)
+- `:content-type` — Payload format (usually `"application/json"`)
 
-### 1.4 Payload（载荷）
+### 1.4 Payload
 
-位于 Headers 之后、Message CRC 之前。通常为 JSON 格式。
+Located after the Headers and before the Message CRC. Usually in JSON format.
 
 ```
 payload_start = 12 + header_length
@@ -84,26 +84,26 @@ payload_end   = total_length - 4
 payload       = buffer[payload_start..payload_end]
 ```
 
-### 1.5 Message CRC（消息校验，4 字节）
+### 1.5 Message CRC (4 Bytes)
 
-帧的最后 4 字节是对**整个消息（除最后 4 字节自身外）**的 CRC32 校验。
+The last 4 bytes of the frame contain the CRC32 checksum of the **entire message, excluding the final 4 bytes themselves**.
 
-### 1.6 CRC32 算法
+### 1.6 CRC32 Algorithm
 
-- **标准**：ISO-HDLC（即以太网/ZIP CRC32）
-- **多项式**：`0xEDB88320`（反向表示）
-- **验证值**：`CRC32("123456789") = 0xCBF43926`
-- **Rust 实现**：使用 `crc` crate 的 `CRC_32_ISO_HDLC` 预编译实例
+- **Standard**: ISO-HDLC (Ethernet/ZIP CRC32)
+- **Polynomial**: `0xEDB88320` (reversed representation)
+- **Verification value**: `CRC32("123456789") = 0xCBF43926`
+- **Rust implementation**: Use the precomputed `CRC_32_ISO_HDLC` instance from the `crc` crate
 
 ---
 
-## 2. Kiro 事件类型
+## 2. Kiro Event Types
 
-上游响应流由多个帧组成，每帧的 `:message-type` 和 `:event-type` Header 决定事件类型。
+The upstream response stream consists of multiple frames. The `:message-type` and `:event-type` headers in each frame determine the event type.
 
 ### 2.1 AssistantResponseEvent
 
-**触发条件**：`:event-type = "assistantResponseEvent"`
+**Trigger condition**: `:event-type = "assistantResponseEvent"`
 
 ```json
 {
@@ -111,12 +111,12 @@ payload       = buffer[payload_start..payload_end]
 }
 ```
 
-- `content`：文本片段（流式逐块到达）
-- 高频事件：一次对话可能产生数百个此类帧
+- `content`: Text fragment, delivered incrementally in the stream
+- High-frequency event: A single conversation may produce hundreds of these frames
 
 ### 2.2 ToolUseEvent
 
-**触发条件**：`:event-type = "toolUseEvent"`
+**Trigger condition**: `:event-type = "toolUseEvent"`
 
 ```json
 {
@@ -127,14 +127,14 @@ payload       = buffer[payload_start..payload_end]
 }
 ```
 
-- `name`：工具名称
-- `tool_use_id`：唯一标识（用于关联 tool_result）
-- `input`：JSON 字符串形式的工具输入（流式分块时可能是部分 JSON）
-- `stop`：是否为该工具调用的最后一个块（`true` 表示 input 已完整）
+- `name`: Tool name
+- `tool_use_id`: Unique identifier, used to associate the tool_result
+- `input`: Tool input as a JSON string; this may be partial JSON when streamed in chunks
+- `stop`: Whether this is the final chunk for the tool call (`true` indicates that the input is complete)
 
 ### 2.3 MeteringEvent
 
-**触发条件**：`:event-type = "meteringEvent"`
+**Trigger condition**: `:event-type = "meteringEvent"`
 
 ```json
 {
@@ -144,12 +144,12 @@ payload       = buffer[payload_start..payload_end]
 }
 ```
 
-- 出现在响应流末尾
-- `usage`：本次请求消耗的 credit 数量
+- Appears at the end of the response stream
+- `usage`: Number of credits consumed by the request
 
 ### 2.4 ContextUsageEvent
 
-**触发条件**：`:event-type = "contextUsageEvent"`
+**Trigger condition**: `:event-type = "contextUsageEvent"`
 
 ```json
 {
@@ -157,12 +157,12 @@ payload       = buffer[payload_start..payload_end]
 }
 ```
 
-- 出现在响应流初期（message_start 之前或之后）
-- 表示上下文窗口已使用的百分比
+- Appears near the beginning of the response stream, before or after message_start
+- Indicates the percentage of the context window in use
 
 ### 2.5 Error
 
-**触发条件**：`:message-type = "error"`
+**Trigger condition**: `:message-type = "error"`
 
 ```json
 {
@@ -171,16 +171,16 @@ payload       = buffer[payload_start..payload_end]
 }
 ```
 
-常见错误码：
-- `RATE_LIMIT_EXCEEDED`：限流
-- `CONTENT_LENGTH_EXCEEDS_THRESHOLD`：请求体过大
-- `BAD_REQUEST`：请求格式错误
-- `MONTHLY_REQUEST_COUNT`：月度配额耗尽
-- `INVALID_BEARER_TOKEN`：Token 无效
+Common error codes:
+- `RATE_LIMIT_EXCEEDED`: Rate limited
+- `CONTENT_LENGTH_EXCEEDS_THRESHOLD`: Request body too large
+- `BAD_REQUEST`: Invalid request format
+- `MONTHLY_REQUEST_COUNT`: Monthly quota exhausted
+- `INVALID_BEARER_TOKEN`: Invalid token
 
 ### 2.6 Exception
 
-**触发条件**：`:message-type = "exception"`
+**Trigger condition**: `:message-type = "exception"`
 
 ```json
 {
@@ -191,25 +191,21 @@ payload       = buffer[payload_start..payload_end]
 
 ---
 
-## 3. Kiro 请求格式 (KiroRequest)
+## 3. Kiro Request Format (KiroRequest)
 
-请求体为 JSON。**发往哪个 host 取决于凭据类型** —— 本仓有两个端点实现，
-它们**按凭据类型绑定、不可互换**（互换实测 403）：
+The request body is JSON. **The host depends on the credential type**. This repository has two endpoint implementations, which are **bound to specific credential types and are not interchangeable** (interchanging them has been tested to return 403):
 
-| 端点 | 凭据类型 | 请求行 | 操作路由方式 |
-|---|---|---|---|
-| **IDE**（`src/kiro/endpoint/ide.rs`） | social / idc / external_idp（OAuth 号） | `POST https://runtime.{region}.kiro.dev/generateAssistantResponse` | **URL 路径** |
-| **CLI**（`src/kiro/endpoint/cli.rs`） | Kiro API Key（`ksk_` 前缀） | `POST https://q.{region}.amazonaws.com/`（**服务根，路径为空**） | **`X-Amz-Target` 头**：`AmazonCodeWhispererStreamingService.GenerateAssistantResponse` |
+| Endpoint                             | Credential type                              | Request line                                                            | Operation routing method                                                                   |
+|--------------------------------------|----------------------------------------------|-------------------------------------------------------------------------|--------------------------------------------------------------------------------------------|
+| **IDE** (`src/kiro/endpoint/ide.rs`) | social / idc / external_idp (OAuth accounts) | `POST https://runtime.{region}.kiro.dev/generateAssistantResponse`      | **URL path**                                                                               |
+| **CLI** (`src/kiro/endpoint/cli.rs`) | Kiro API Key (`ksk_` prefix)                 | `POST https://q.{region}.amazonaws.com/` (**service root, empty path**) | **`X-Amz-Target` header**: `AmazonCodeWhispererStreamingService.GenerateAssistantResponse` |
 
-> ⚠️ 本节此前只写 `q.{region}.amazonaws.com/generateAssistantResponse` —— 那是**两个端点
-> 各取一半拼出来的，任何一条链路上都不存在**（CLI 端点的路径是 `/` 而非
-> `/generateAssistantResponse`）。2026-08-06 更正。
+> ⚠️ This section previously listed only `q.{region}.amazonaws.com/generateAssistantResponse`. That value was **assembled by combining half of each endpoint and does not exist on either request path** (the CLI endpoint path is `/`, not `/generateAssistantResponse`). Corrected on 2026-08-06.
 
-其余协议差异（`tokentype: API_KEY`、profileArn 注入与否、User-Agent）见两个模块的头部注释；
-响应体两者同为 AWS event-stream，复用同一套 `parser/` 解码。
-下面 3.x 各节描述的是**请求体结构**，两个端点共用（差异仅在 profileArn 与少数顶层字段）。
+Other protocol differences (`tokentype: API_KEY`, whether profileArn is injected, and User-Agent) are documented in the header comments of the two modules. Both endpoints use AWS event-stream responses and share the same `parser/` decoder.
+The following sections in 3.x describe the **request body structure**, which is shared by both endpoints. Differences are limited to profileArn and a few top-level fields.
 
-### 3.1 顶层结构
+### 3.1 Top-Level Structure
 
 ```json
 {
@@ -230,7 +226,7 @@ payload       = buffer[payload_start..payload_end]
 }
 ```
 
-### 3.3 CurrentMessage（当前消息）
+### 3.3 CurrentMessage
 
 ```json
 {
@@ -248,11 +244,11 @@ payload       = buffer[payload_start..payload_end]
 }
 ```
 
-### 3.4 History（历史消息数组）
+### 3.4 History (Message Array)
 
-历史消息交替出现 User 和 Assistant 类型：
+Historical messages alternate between User and Assistant types:
 
-**User 消息：**
+**User message:**
 ```json
 {
   "userInputMessage": {
@@ -275,7 +271,7 @@ payload       = buffer[payload_start..payload_end]
 }
 ```
 
-**Assistant 消息：**
+**Assistant message:**
 ```json
 {
   "assistantResponseMessage": {
@@ -287,7 +283,7 @@ payload       = buffer[payload_start..payload_end]
 }
 ```
 
-### 3.5 Tool 定义
+### 3.5 Tool Definitions
 
 ```json
 {
@@ -307,7 +303,7 @@ payload       = buffer[payload_start..payload_end]
 }
 ```
 
-### 3.6 ToolResult 格式
+### 3.6 ToolResult Format
 
 ```json
 {
@@ -322,20 +318,20 @@ payload       = buffer[payload_start..payload_end]
 
 ---
 
-## 4. Anthropic → Kiro 格式映射
+## 4. Anthropic → Kiro Format Mapping
 
-### 4.1 模型 ID 映射表
+### 4.1 Model ID Mapping
 
-| Anthropic 模型名 | Kiro 模型 ID |
-|------------------|--------------|
-| `claude-sonnet-4-20250514` | `14` |
-| `claude-opus-4-20250514` | `13` |
-| `claude-sonnet-3-7-20250219` | `12` |
-| `claude-haiku-3-5-20241022` | `10` |
+| Anthropic model name         | Kiro model ID |
+|------------------------------|---------------|
+| `claude-sonnet-4-20250514`   | `14`          |
+| `claude-opus-4-20250514`     | `13`          |
+| `claude-sonnet-3-7-20250219` | `12`          |
+| `claude-haiku-3-5-20241022`  | `10`          |
 
-### 4.2 消息格式转换规则
+### 4.2 Message Format Conversion Rules
 
-**Anthropic（平铺序列）：**
+**Anthropic (flat sequence):**
 ```json
 {
   "messages": [
@@ -346,7 +342,7 @@ payload       = buffer[payload_start..payload_end]
 }
 ```
 
-**Kiro（分层结构）：**
+**Kiro (hierarchical structure):**
 ```json
 {
   "conversationState": {
@@ -361,13 +357,13 @@ payload       = buffer[payload_start..payload_end]
 }
 ```
 
-**核心差异：**
-- Anthropic：所有消息平铺在一个数组里
-- Kiro：最后一条 user 消息提升为 `currentMessage`，之前的成为 `history`
+**Key differences:**
+- Anthropic: All messages are flattened into a single array
+- Kiro: The final user message is promoted to `currentMessage`, and earlier messages become `history`
 
-### 4.3 tool_use / tool_result 转换
+### 4.3 tool_use / tool_result Conversion
 
-**Anthropic assistant 消息中的 tool_use：**
+**tool_use in an Anthropic assistant message:**
 ```json
 {"role": "assistant", "content": [
   {"type": "text", "text": "让我查看文件"},
@@ -375,7 +371,7 @@ payload       = buffer[payload_start..payload_end]
 ]}
 ```
 
-**→ Kiro assistantResponseMessage：**
+**→ Kiro assistantResponseMessage:**
 ```json
 {"assistantResponseMessage": {"content": [
   {"text": "让我查看文件"},
@@ -383,14 +379,14 @@ payload       = buffer[payload_start..payload_end]
 ]}}
 ```
 
-**Anthropic user 消息中的 tool_result：**
+**tool_result in an Anthropic user message:**
 ```json
 {"role": "user", "content": [
   {"type": "tool_result", "tool_use_id": "toolu_abc", "content": "文件内容"}
 ]}
 ```
 
-**→ Kiro userInputMessage.context.assistantContinuation.toolResults：**
+**→ Kiro userInputMessage.context.assistantContinuation.toolResults:**
 ```json
 {"userInputMessageContext": {
   "assistantContinuation": {
@@ -399,20 +395,20 @@ payload       = buffer[payload_start..payload_end]
 }}
 ```
 
-### 4.4 Thinking 处理方式
+### 4.4 Thinking Handling
 
-- Anthropic 的 `thinking` 块在请求中被**忽略**（不传给 Kiro）
-- Kiro 通过配置参数 `enable_extended_thinking` 触发模型思考
-- 响应中模型的思考内容作为 `<thinking>...</thinking>` 标签嵌入在文本中
-- 如果配置 `extract_thinking = true`，stream.rs 会将标签内容提取为独立 ContentBlock
+- Anthropic's `thinking` blocks are **ignored** in the request and are not sent to Kiro
+- Kiro triggers model thinking through the configuration parameter `enable_extended_thinking`
+- The model's thinking content in the response is embedded in the text as a `<thinking>...</thinking>` tag
+- If `extract_thinking = true` is configured, stream.rs extracts the tagged content into a separate ContentBlock
 
 ---
 
-## 5. Kiro → Anthropic SSE 映射
+## 5. Kiro → Anthropic SSE Mapping
 
-### 5.1 SSE 事件序列
+### 5.1 SSE Event Sequence
 
-一次完整对话的 SSE 输出序列：
+SSE output sequence for a complete conversation:
 
 ```
 event: message_start
@@ -437,33 +433,33 @@ event: message_stop
 data: {"type":"message_stop"}
 ```
 
-### 5.2 Kiro 事件 → SSE 事件映射
+### 5.2 Kiro Event → SSE Event Mapping
 
-| Kiro 事件 | 生成的 SSE 事件 |
-|-----------|----------------|
-| 首个 `contextUsageEvent` | 触发 `message_start`（注入 input_tokens） |
-| `assistantResponseEvent` (首个) | `content_block_start` + `content_block_delta` |
-| `assistantResponseEvent` (后续) | `content_block_delta` |
-| `toolUseEvent` (stop=false) | `content_block_start`(type:tool_use) + `input_json_delta` |
-| `toolUseEvent` (stop=true) | `input_json_delta` + `content_block_stop` |
-| `meteringEvent` | 触发 `message_delta`(带 output_tokens) + `message_stop` |
-| `error` / `exception` | 错误响应或 SSE 错误事件 |
+| Kiro event                            | Generated SSE event                                            |
+|---------------------------------------|----------------------------------------------------------------|
+| First `contextUsageEvent`             | Triggers `message_start` (injects input_tokens)                |
+| `assistantResponseEvent` (first)      | `content_block_start` + `content_block_delta`                  |
+| `assistantResponseEvent` (subsequent) | `content_block_delta`                                          |
+| `toolUseEvent` (stop=false)           | `content_block_start`(type:tool_use) + `input_json_delta`      |
+| `toolUseEvent` (stop=true)            | `input_json_delta` + `content_block_stop`                      |
+| `meteringEvent`                       | Triggers `message_delta` (with output_tokens) + `message_stop` |
+| `error` / `exception`                 | Error response or SSE error event                              |
 
-### 5.3 /cc/v1 端点差异（Claude Code 兼容）
+### 5.3 /cc/v1 Endpoint Differences (Claude Code Compatibility)
 
-标准 `/v1` 端点立即发送 `message_start`（input_tokens 为估算值）。
+The standard `/v1` endpoint immediately sends `message_start`, with input_tokens estimated.
 
-`/cc/v1` 端点使用 `BufferedStreamContext`：
-1. 缓冲 `message_start` 不立即发送
-2. 等待 `contextUsageEvent` 获取精确 `input_tokens`
-3. 修正 `message_start.usage.input_tokens` 后再发送
-4. 后续事件正常流式输出
+The `/cc/v1` endpoint uses `BufferedStreamContext`:
+1. Buffer `message_start` instead of sending it immediately
+2. Wait for `contextUsageEvent` to obtain the exact `input_tokens`
+3. Correct `message_start.usage.input_tokens` before sending
+4. Stream subsequent events normally
 
 ---
 
-## 6. 解码器状态机
+## 6. Decoder State Machine
 
-### 6.1 状态转换图
+### 6.1 State Transition Diagram
 
 ```
                    feed()
@@ -486,54 +482,54 @@ data: {"type":"message_stop"}
     │                       ┌────────────┐
     │   error_count < 5     │ Recovering │
     ├───────────────────────┘            │
-    │   (跳过1字节)                       │
+    │   (skip 1 byte)                       │
     │                                    │
     │         error_count >= 5           │
     │                              ┌─────┴───┐
     └──────────────────────────── │ Stopped  │
-              (不可恢复)           └──────────┘
+              (unrecoverable)           └──────────┘
 ```
 
-### 6.2 四种状态
+### 6.2 Four States
 
-| 状态 | 含义 | 允许的操作 |
-|------|------|-----------|
-| `Ready` | 就绪，可接收数据 | `feed()` / `decode()` |
-| `Parsing` | 正在解析缓冲区中的帧 | `decode()` |
-| `Recovering` | 恢复中，跳过损坏字节 | `decode()`（重试） |
-| `Stopped` | 终止，不再接受数据 | 无（需 `reset()` 重置） |
+| State        | Meaning                            | Permitted operations               |
+|--------------|------------------------------------|------------------------------------|
+| `Ready`      | Ready to receive data              | `feed()` / `decode()`              |
+| `Parsing`    | Parsing a frame in the buffer      | `decode()`                         |
+| `Recovering` | Recovering, skipping corrupt bytes | `decode()` (retry)                 |
+| `Stopped`    | Terminated; no longer accepts data | None (requires `reset()` to reset) |
 
-### 6.3 容错机制
+### 6.3 Fault-Tolerance Mechanisms
 
-**单字节跳跃恢复：**
-- 当帧解析失败（CRC 不匹配、头部格式错误等），解码器跳过 1 字节
-- 然后尝试从下一个字节位置重新同步帧边界
-- 相当于在二进制流中"滑动窗口"寻找下一个有效帧头
+**Single-byte skip recovery:**
+- When frame parsing fails, such as due to a CRC mismatch or malformed header, the decoder skips 1 byte
+- It then attempts to resynchronize the frame boundary from the next byte position
+- This is equivalent to using a “sliding window” to find the next valid frame header in the binary stream
 
-**错误计数保护：**
-- 每次成功解码帧后 `error_count` 重置为 0
-- 连续解析失败时 `error_count` 递增
-- 达到阈值（默认 5 次）后进入 `Stopped` 状态
+**Error count protection:**
+- After each successfully decoded frame, `error_count` is reset to 0
+- `error_count` increments after consecutive parsing failures
+- After reaching the threshold, 5 by default, the decoder enters the `Stopped` state
 
-### 6.4 缓冲区保护
+### 6.4 Buffer Protection
 
-| 参数 | 默认值 | 说明 |
-|------|--------|------|
-| 初始容量 | 8 KB | BytesMut 预分配 |
-| 最大缓冲区 | 16 MB | 超过则拒绝 feed() |
-| 最大连续错误 | 5 | 超过则停止解码器 |
+| Parameter                  | Default | Description                     |
+|----------------------------|---------|---------------------------------|
+| Initial capacity           | 8 KB    | BytesMut preallocation          |
+| Maximum buffer             | 16 MB   | Rejects feed() when exceeded    |
+| Maximum consecutive errors | 5       | Stops the decoder when exceeded |
 
-### 6.5 迭代器模式
+### 6.5 Iterator Mode
 
 ```rust
-// 典型用法
+// Typical usage
 decoder.feed(&chunk)?;
 for result in decoder.decode_iter() {
     match result {
         Ok(frame) => process_frame(frame),
-        Err(e) => log::warn!("帧解析错误: {}", e),
+        Err(e) => log::warn!("Frame parsing error: {}", e),
     }
 }
 ```
 
-`decode_iter()` 返回一个迭代器，连续调用 `decode()` 直到返回 `None`（数据不足）或进入 `Stopped`/`Recovering` 状态。
+`decode_iter()` returns an iterator that repeatedly calls `decode()` until it returns `None` (insufficient data) or enters the `Stopped`/`Recovering` state.

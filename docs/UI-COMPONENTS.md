@@ -1,13 +1,12 @@
-# KiroStudio Admin UI 组件规范
+# KiroStudio Admin UI Component Guidelines
 
-> 目的：统一 admin-ui 的基础表单控件，杜绝浏览器原生丑控件（原生 `<select>` 箭头、
-> `<input type=number>` 的 spinner），保证暗色主题一致、键盘可达、观感统一。
-> **本规范是硬约定**：新增表单一律用下列封装组件，不再直接写原生 `<select>` / `type="number"`。
+> Purpose: Standardize the basic form controls in admin-ui, eliminate ugly native browser controls (native `<select>` arrows and `<input type=number>` spinner), and ensure consistent dark-theme styling, keyboard accessibility, and visual appearance.
+> **This guideline is mandatory**: all new forms must use the wrapper components below instead of writing native `<select>` / `type="number"` directly.
 
-## 一、下拉选择 = `Select`（`@/components/ui/select`）
+## I. Dropdown selection = `Select` (`@/components/ui/select`)
 
-纯手写触发按钮 + 绝对定位弹层，暗色主题、点击外部/Esc 关闭、上下键+回车键盘导航。
-**不用**浏览器原生 `<select>`。
+A hand-written trigger button with an absolutely positioned popup, a dark theme, outside-click/Esc-to-close behavior, and arrow-key + Enter keyboard navigation.
+**Do not use** the browser’s native `<select>`.
 
 ```tsx
 import { Select } from '@/components/ui/select'
@@ -16,100 +15,99 @@ import { Select } from '@/components/ui/select'
   value={ipFilter ?? ''}
   onChange={(v) => setIpFilter(v || null)}
   options={[
-    { value: '', label: '全部 IP' },
+    { value: '', label: 'All IPs' },
     ...ipOptions.map((ip) => ({ value: ip, label: ip })),
   ]}
   className="w-36"
-  aria-label="按 IP 筛选"
+  aria-label="Filter by IP"
 />
 ```
 
-Props：
+Props:
 
-| prop | 类型 | 说明 |
-|---|---|---|
-| `value` | `T`（string 泛型） | 当前值。空串可作“全部/未选”哨兵。 |
-| `onChange` | `(value: T) => void` | 选中回调。 |
-| `options` | `SelectOption<T>[]` | `{ value, label, hint?, disabled? }`。`hint` 显示为选项下方次要说明。 |
-| `className` | `string` | 外层宽度类（如 `w-36`）。触发按钮固定 `h-10`。 |
-| `placeholder` | `string` | 无选中时显示，默认“请选择”。 |
-| `disabled` / `id` / `aria-label` | — | 常规。 |
+| prop                             | Type                 | Description                                                                                   |
+|----------------------------------|----------------------|-----------------------------------------------------------------------------------------------|
+| `value`                          | `T` (string generic) | Current value. An empty string can serve as the “all/unselected” sentinel.                    |
+| `onChange`                       | `(value: T) => void` | Selection callback.                                                                           |
+| `options`                        | `SelectOption<T>[]`  | `{ value, label, hint?, disabled? }`. `hint` is displayed as secondary text below the option. |
+| `className`                      | `string`             | Outer width class (such as `w-36`). The trigger button has a fixed width of `h-10`.           |
+| `placeholder`                    | `string`             | Displayed when nothing is selected; defaults to “Please select”.                              |
+| `disabled` / `id` / `aria-label` | —                    | Standard.                                                                                     |
 
-适用：选项固定的枚举（IP 筛选、区域、模式切换等）。区域选择另有 `RegionSelect`（带搜索），见下。
+Use for fixed option enumerations, such as IP filtering, region, and mode switching. Region selection has a separate `RegionSelect` with search support; see below.
 
-## 二、数字输入 = `NumberStepper`（`@/components/ui/number-stepper`）
+## II. Numeric input = `NumberStepper` (`@/components/ui/number-stepper`)
 
-中间受控输入 + 右侧上下箭头（±step），长按加速连续步进。**不用** `<input type="number">`。
+A controlled input in the center with up/down arrows on the right (±step), supporting accelerated continuous stepping when held. **Do not use** `<input type="number">`.
 
 ```tsx
 import { NumberStepper } from '@/components/ui/number-stepper'
 
-// 数值 state（推荐）
-<NumberStepper value={priorityValue} onChange={setPriorityValue} min={0} className="w-24" aria-label="优先级" />
+// Numeric state (recommended)
+<NumberStepper value={priorityValue} onChange={setPriorityValue} min={0} className="w-24" aria-label="Priority" />
 
-// 字符串 state（表单聚合对象常见）：用 Number()/String() 桥接
+// String state (common in aggregate form objects): bridge with Number()/String()
 <NumberStepper
   value={Number(form.maxBodyBytes) || 0}
   onChange={(v) => set('maxBodyBytes', String(v))}
   min={0}
   step={1048576}
   className="w-40"
-  aria-label="请求体上限（字节）"
+  aria-label="Request body limit (bytes)"
 />
 ```
 
-Props：
+Props:
 
-| prop | 类型 | 说明 |
-|---|---|---|
-| `value` | `number` | 当前值（字符串 state 用 `Number(x) || 0` 桥接）。 |
-| `onChange` | `(value: number) => void` | 提交回调（字符串 state 回写用 `String(v)`）。 |
-| `min` / `max` | `number` | 边界，超出自动 clamp。优先级/字节等非负量用 `min={0}`。 |
-| `step` | `number` | 步进值。默认 1；字节级用 `1048576`（1MiB）、次/分钟用 `10`。 |
-| `className` | `string` | 宽度类，默认 `w-16`。窄弹窗内用 `w-full`。 |
-| `disabled` / `aria-label` | — | 常规。 |
+| prop                      | Type                      | Description                                                                                                                  |
+|---------------------------|---------------------------|------------------------------------------------------------------------------------------------------------------------------|
+| `value`                   | `number`                  | Current value (bridge string state with `Number(x) || 0`).                                                                   |
+| `onChange`                | `(value: number) => void` | Submit callback (write back to string state with `String(v)`).                                                               |
+| `min` / `max`             | `number`                  | Bounds; values outside them are clamped automatically. Use `min={0}` for non-negative quantities such as priority and bytes. |
+| `step`                    | `number`                  | Step value. Defaults to 1; use `1048576` for byte-level values (1 MiB) and `10` for times per minute.                        |
+| `className`               | `string`                  | Width class, defaulting to `w-16`. Use `w-full` in narrow popups.                                                            |
+| `disabled` / `aria-label` | —                         | Standard.                                                                                                                    |
 
-行为：文本框允许中间态（空串/负号）不立刻回写；`blur`/`Enter` 提交并 clamp；`↑`/`↓` 步进。
+Behavior: The text box allows intermediate states (empty string or a minus sign) without immediately writing them back; `blur`/`Enter` submit and clamp the value; `↑`/`↓` perform stepping.
 
-## 三、区域选择 = `RegionSelect`（`@/components/ui/region-select`）
+## III. Region selection = `RegionSelect` (`@/components/ui/region-select`)
 
-带搜索的区域专用下拉（选项多、需过滤）。区域字段专用；一般枚举用 `Select`。
+A searchable region-specific dropdown for lists with many options that require filtering. Use it only for region fields; use `Select` for general enumerations.
 
-## 四、开关 = `Switch`、勾选 = `Checkbox`
+## IV. Switches = `Switch`; checkboxes = `Checkbox`
 
-布尔开关一律用 `@/components/ui/switch`（如超额、启用/禁用、隐私开关）；
-多选勾选用 `@/components/ui/checkbox`。不用原生 `checkbox`/`radio`。
-
----
-
-## 五、现存待替换点清单（迁移追踪）
-
-截至 2026-07-08 晚已全部替换完成（下列为已完成记录，防回潮参考）：
-
-| 位置 | 原控件 | 现 | 状态 |
-|---|---|---|---|
-| `add-credential-dialog.tsx` 优先级 | `type=number` | NumberStepper | ✅ |
-| `login-dialog.tsx`（web/idc/eidp 三处优先级） | `type=number` | NumberStepper | ✅ |
-| `idc-login-dialog.tsx` 优先级 | `type=number` | NumberStepper | ✅ |
-| `social-login-dialog.tsx` 优先级 | `type=number` | NumberStepper | ✅ |
-| `settings-page.tsx` 请求体上限（字节） | `type=number` | NumberStepper（step 1MiB） | ✅ |
-| `settings-page.tsx` 入口限流 | 早已是 NumberStepper | NumberStepper | ✅ |
-| `credential-card.tsx` 优先级 | 早已是 NumberStepper | NumberStepper | ✅ |
-| `usage-page.tsx` IP 筛选 | 原生 `<select>` | Select | ✅ |
-
-### 刻意保留的例外
-
-- `settings-page.tsx` 存储清理「保留天数」`keepDays`：保留原生 `<Input>`。
-  原因：该字段是**三态**——空串表示“用默认保留天数”、非空为具体天数。NumberStepper
-  始终把值强制成数字、无法表达“空=默认”，若转换会丢失该语义（0 天 ≠ 默认）。
-  故此处不替换，属规范的合理例外。
+Always use `@/components/ui/switch` for boolean switches, such as overage, enabled/disabled, and privacy settings.
+Use `@/components/ui/checkbox` for multi-select checkboxes. Do not use native `checkbox`/`radio`.
 
 ---
 
-## 六、约定
+## V. Existing replacement checklist (migration tracking)
 
-1. 新增任何数字输入用 `NumberStepper`，任何固定枚举下拉用 `Select`，区域用 `RegionSelect`。
-2. 一律传 `aria-label`（无可视 label 时）保证可达性。
-3. 表单聚合对象存字符串时，用 `Number()/String()` 桥接，不改底层 state 类型以免波及提交逻辑。
-4. 宽度通过 `className` 控制；窄弹窗内数字步进器用 `w-full`。
-5. 需要“空=默认”这类三态语义、NumberStepper 无法表达时，可保留原生 Input，但须在本表“例外”登记原因。
+All replacements were completed by the evening of 2026-07-08 (the following records are retained for reference and to prevent regressions):
+
+| Location                                       | Original control      | Current                    | Status |
+|------------------------------------------------|-----------------------|----------------------------|--------|
+| `add-credential-dialog.tsx` priority           | `type=number`         | NumberStepper              | ✅     |
+| `login-dialog.tsx` (priority in web/idc/eidp)  | `type=number`         | NumberStepper              | ✅     |
+| `idc-login-dialog.tsx` priority                | `type=number`         | NumberStepper              | ✅     |
+| `social-login-dialog.tsx` priority             | `type=number`         | NumberStepper              | ✅     |
+| `settings-page.tsx` request-body limit (bytes) | `type=number`         | NumberStepper (step 1 MiB) | ✅     |
+| `settings-page.tsx` ingress rate limit         | Already NumberStepper | NumberStepper              | ✅     |
+| `credential-card.tsx` priority                 | Already NumberStepper | NumberStepper              | ✅     |
+| `usage-page.tsx` IP filtering                  | Native `<select>`     | Select                     | ✅     |
+
+### Deliberately retained exception
+
+- `settings-page.tsx` storage cleanup “retention days” `keepDays`: retain the native `<Input>`.
+  Reason: This field has **three states**: an empty string means “use the default retention period,” while a non-empty value specifies an exact number of days. NumberStepper always coerces the value to a number and cannot represent “empty = default.” Converting it would lose this semantic distinction (0 days ≠ default).
+  Therefore, it is not replaced and is a valid exception to this guideline.
+
+---
+
+## VI. Conventions
+
+1. Use `NumberStepper` for all new numeric inputs, `Select` for all fixed-enumeration dropdowns, and `RegionSelect` for regions.
+2. Always pass `aria-label` (when there is no visible label) to ensure accessibility.
+3. When form aggregate objects store strings, use `Number()/String()` as a bridge without changing the underlying state type, to avoid affecting submission logic.
+4. Control width through `className`; use `w-full` for numeric steppers in narrow popups.
+5. When three-state semantics such as “empty = default” are required and cannot be represented by NumberStepper, the native Input may be retained, but the reason must be recorded in the “Exceptions” section of this document.

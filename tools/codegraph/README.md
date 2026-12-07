@@ -1,119 +1,103 @@
-# codegraph(KiroStudio 版)—— 读码入口,替代 grep
+# codegraph(KiroStudio Edition) — Code-reading entry point, replacing grep
 
-Rust + TypeScript 源码的符号/调用/引用索引。**读 AST,不读编译产物**,所以不需要先
-`cargo build` 或 `pnpm build`。全量重建实测 **1.6 秒**(193 文件 / 12 万行),没有增量模式,
-改完代码直接重建。
+A symbol/call/reference index for Rust + TypeScript source code. **Reads the AST, not build artifacts**, so you do not need to run `cargo build` or `pnpm build` first. A full rebuild takes **1.6 seconds** in testing (193 files / 120,000 lines). There is no incremental mode; rebuild directly after changing the code.
 
-> ⚠️ 这**不是** dwgx 那套 codegraph(tree-sitter → SQLite + MCP 工具
-> `codegraph_explore`/`codegraph_node`)—— 那套在 Windows 工作站上,这台 Mac 没有。
-> 也**不是** `~/Documents/Project/MCPClient/tools/codegraph/`(那套读 javap 反汇编、
-> 只认 Java、索引格式是 `classes.jsonl`+`edges.jsonl`)。三者同名不同物,索引与 CLI 都不兼容。
+> ⚠️ This is **not** the dwgx codegraph setup (tree-sitter → SQLite + MCP tools
+> `codegraph_explore`/`codegraph_node`), which runs on a Windows workstation and is not available on this Mac.
+> It is also **not** `~/Documents/Project/MCPClient/tools/codegraph/`, which reads javap disassembly,
+> only recognizes Java, and uses `classes.jsonl`+`edges.jsonl` as its index format. The three have the same name but are different tools; their indexes and CLIs are incompatible.
 
-## 装 + 建
+## Install + build
 
 ```bash
 python3 -m pip install --user tree-sitter==0.25.2 \
     tree-sitter-rust==0.24.0 tree-sitter-typescript==0.23.2
-python3 tools/codegraph/build_codegraph.py     # -> .codegraph/(已在 .gitignore)
+python3 tools/codegraph/build_codegraph.py     # -> .codegraph/(already in .gitignore)
 ```
 
-覆盖 `src/`(Rust)、`admin-ui/src`、`admin-ui/tests`、`tools/`。
+Covers `src/` (Rust), `admin-ui/src`, `admin-ui/tests`, and `tools/`.
 
-## 十个查询
+## Ten queries
 
 ```bash
-python3 tools/codegraph/cg.py stat                        # 索引概况 + 最大文件排行
-python3 tools/codegraph/cg.py sym 'acquire_context$'      # 找声明(正则)-> file:line + 签名
-python3 tools/codegraph/cg.py file token_manager.rs       # 该文件全部声明,按行号
-python3 tools/codegraph/cg.py callers acquire_context     # 谁调用它
-python3 tools/codegraph/cg.py calls select_next_credential # 它调用谁
-python3 tools/codegraph/cg.py impls KiroEndpoint          # 谁实现了这个 trait
-python3 tools/codegraph/cg.py refs CooldownReason         # 所有出现处(含非调用引用)
-python3 tools/codegraph/cg.py str credentialRpmLimit      # 字符串字面量(配置键/文案/i18n key)
-python3 tools/codegraph/cg.py tests p_avail               # 哪些 #[test] 直接调用它
-python3 tools/codegraph/cg.py path post_messages acquire_context   # 最短调用链
+python3 tools/codegraph/cg.py stat                        # Index overview + largest files
+python3 tools/codegraph/cg.py sym 'acquire_context$'      # Find declaration (regex) -> file:line + signature
+python3 tools/codegraph/cg.py file token_manager.rs       # All declarations in this file, by line number
+python3 tools/codegraph/cg.py callers acquire_context     # Who calls it
+python3 tools/codegraph/cg.py calls select_next_credential # What it calls
+python3 tools/codegraph/cg.py impls KiroEndpoint          # Who implements this trait
+python3 tools/codegraph/cg.py refs CooldownReason         # All occurrences (including non-call references)
+python3 tools/codegraph/cg.py str credentialRpmLimit      # String literals (config keys/wording/i18n keys)
+python3 tools/codegraph/cg.py tests p_avail               # Which #[test] functions call it directly
+python3 tools/codegraph/cg.py path post_messages acquire_context   # Shortest call chain
 ```
 
-`callers`/`calls`/`path`/`tests` 的参数支持 `name`、`Type::method`、`Type.method` 三种写法。
+The parameters for `callers`/`calls`/`path`/`tests` support three forms: `name`, `Type::method`, and `Type.method`.
 
-## 每条边都带诚实度标签(**先读这节再下结论**)
+## Every edge has a confidence label (**read this section before drawing conclusions**)
 
-| 标签 | 含义 | 怎么用 |
-|---|---|---|
-| `[exact]` | 该名字全仓唯一,或 scope 与 owner 精确对上 | 可直接采信 |
-| `[ambig N]` | 同名声明 N 处,列出**全部候选** | 必须自己判断是哪个 |
-| `[extern]` | 本仓没有该声明(std / 第三方 crate / npm) | 不是"没人调用",是"目标在仓外" |
+| Label       | Meaning                                                                        | How to use                                                                          |
+|-------------|--------------------------------------------------------------------------------|-------------------------------------------------------------------------------------|
+| `[exact]`   | The name is unique across the repository, or the scope and owner match exactly | Can be accepted directly                                                            |
+| `[ambig N]` | N declarations share the same name; **all candidates are listed**              | You must determine which one applies                                                |
+| `[extern]`  | The declaration is not in this repository (std / third-party crate / npm)      | It does not mean "nobody calls it"; it means "the target is outside the repository" |
 
-当前实测分布:`exact 9876 / extern 22757 / ambig 4050`。**extern 占多数是正常的** ——
-`assert_eq!`、`unwrap`、`Some`、`to_string` 这类占了大头。
+Current tested distribution: `exact 9876 / extern 22757 / ambig 4050`. **A majority of extern references is normal** — items such as `assert_eq!`, `unwrap`, `Some`, and `to_string` account for most of them.
 
-`[ambig]` 最典型的来源是 **`dyn Trait` 动态派发**。例如:
+The most typical source of `[ambig]` is **`dyn Trait` dynamic dispatch**. For example:
 
 ```
 $ cg.py callers decorate_api
 CliEndpoint::decorate_api  <- KiroProvider::call_api_with_retry  [ambig 2]  src/kiro/provider.rs:1453
-                               候选: CliEndpoint::decorate_api | IdeEndpoint::decorate_api
+                               Candidates: CliEndpoint::decorate_api | IdeEndpoint::decorate_api
 ```
 
-调用点写的是 `endpoint.decorate_api(...)`,`endpoint` 是 `dyn KiroEndpoint`,
-运行时**按凭据类型**决定走 Cli 还是 Ide(见 `docs/PROTOCOL.md` §3)。索引给不出这个答案,
-所以它把两个候选都列出来而不是替你选。
+The call site contains `endpoint.decorate_api(...)`, while `endpoint` is `dyn KiroEndpoint`.
+At runtime, the **credential type** determines whether the call goes to Cli or Ide (see `docs/PROTOCOL.md` §3). The index cannot determine this, so it lists both candidates instead of choosing one for you.
 
-## 它看不见什么(全部实测过,不是免责套话)
+## What it cannot see (all tested, not boilerplate disclaimers)
 
-1. **`dyn Trait` / 泛型的实际目标** —— 见上,只能给候选集。
-2. **反射式 / 字符串驱动的分派** —— 路由表、`serde` 派生、按名字查表的分派断在调用点。
-3. **闭包与 `tokio::spawn` 内部不断链,但跨 spawn 的"因果"不是调用边** ——
-   `spawn` 里的闭包体归属外层函数,查 `path` 时链条形式上连着,语义上是异步的。
-4. **宏生成的代码不存在** —— `#[derive]`、`tracing::info!` 展开后的符号不在索引里。
-   宏调用本身记为 `kind=macro` 的边。**但宏体内部的调用已经补回来了**,见下条。
-5. **宏体内的调用:按内层 `{}` 块重解析补回,不是全都能补。**
-   tree-sitter 把宏体存成不透明 `token_tree`(`f()` 在里面只是 identifier + token_tree,
-   没有 `call_expression`)。实测这让 `tokio::select!` 里的调用**全部消失** ——
-   `handlers.rs` 那 4 个 `emit_stream_usage`/`emit_buffered_usage` 调用点在索引里显示
-   "零调用者",而它们真实存在于 1813/1838/2838/2861。现在逐个内层 `{}` 块当 Rust 块
-   重新 parse 补回(实测这 4 条行号与 grep 完全一致)。
-   **补不回的**:`json!{"k": v}`、`select!` 的 arm 头部(`x = f() => `)这类天然不是合法
-   Rust 的片段 —— 放弃而不是硬猜,所以不会造假边,但那里的调用仍然看不见。
-6. **`refs` 只保留指向已声明符号的名字**,局部变量被丢掉(否则全是噪音)。
-7. **同名字段/变体会污染候选** —— `ParseError.max` 这类是把字段名当成了方法名的候选,
-   `[ambig]` 会标出来。
-8. **行号是"名字自己所在行"** —— 多行链式调用(`self\n.token_manager\n.acquire_context()`)
-   取的是 `acquire_context` 那一行,与 grep 一致。这一点踩过:早期版本取 `call_expression`
-   起点,结果比 grep 少 2 行,跳过去看不到调用点。
+1. **`dyn Trait` / the actual targets of generics** — as above, it can only provide the candidate set.
+2. **Reflection-based / string-driven dispatch** — dispatch through routing tables, `serde` derivations, or name-based table lookups ends at the call site.
+3. **Closures and `tokio::spawn`** — internal calls remain connected, but the "causal" relationship across `spawn` is not a call edge.
+   The closure body in `spawn` belongs to the outer function. When querying `path`, the chain is formally connected but asynchronous in meaning.
+4. **Code generated by macros does not exist in the index** — symbols expanded from `#[derive]` and `tracing::info!` are not indexed.
+   The macro call itself is recorded as a `kind=macro` edge. **Calls inside macro bodies have now been restored**, as described in the next item.
+5. **Calls inside macro bodies: restored by reparsing inner `{}` blocks, but not all can be recovered.**
+   tree-sitter stores macro bodies as opaque `token_tree` (`f()` inside is only an identifier + token tree, with no `call_expression`). In testing, this caused **all calls in `tokio::select!` to disappear** —
+   the four `emit_stream_usage`/`emit_buffered_usage` call sites in `handlers.rs` appeared in the index as having "zero callers", even though they actually exist at lines 1813/1838/2838/2861. Each inner `{}` block is now reparsed as a Rust block and restored (the four line numbers exactly match grep in testing).
+   **What cannot be restored**: fragments such as the arm headers (`x = f() => `) of `json!{"k": v}` and `select!`, which are inherently not valid Rust — these are abandoned rather than guessed. No false edges are created, but calls there remain invisible.
+6. **`refs` retains only names that point to declared symbols**; local variables are discarded to avoid noise.
+7. **Fields and variants with the same name can pollute the candidates** — items such as `ParseError.max` may be treated as candidates for a method with the same name.
+   `[ambig]` marks these cases.
+8. **Line numbers refer to "the line where the name itself appears"** — for multiline chained calls (`self\n.token_manager\n.acquire_context()`), the line containing `acquire_context` is used, matching grep. This caused an issue before: early versions used the starting point at `call_expression`, producing two fewer lines than grep and missing the call sites.
 
-## 已经踩过并修掉的三个假阳性(**别在新工具里重犯**)
+## Three false positives already found and fixed (**do not reintroduce them in new tools**)
 
-**① `tokio::spawn` 被解析成本仓的 `refresh_loop::spawn`。** 名字全仓唯一 ⇒ 早期版本
-认定"就是它",于是 `cg.py path main run_once` 吐出 `main -> spawn -> run_once` ——
-一条**根本不存在**的链。修法:自由函数带路径限定时(`tokio::spawn`),路径末段对不上任何
-候选的模块名即判 `extern`。
+**① `tokio::spawn` was resolved as the repository's `refresh_loop::spawn`.** The name was unique across the repository, so early versions concluded "it must be this" and `cg.py path main run_once` output `main -> spawn -> run_once` —
+a chain that **did not exist at all**. Fix: when a free function has a path qualifier (`tokio::spawn`), if the last path segment does not match any candidate module name, classify it as `extern`.
 
-修掉之后同一条查询给出的是真链,逐跳都对得上源码:
+After the fix, the same query produces the real chain, and every hop matches the source:
 
 ```
 main -> MultiTokenManager::respawn_refresh_task -> spawn -> run_once
         main.rs:418        token_manager.rs:2572    refresh_loop.rs:54
 ```
 
-**② `path` 曾允许经 `extern` 节点过路。** `unwrap`/`assert` 这种节点会把互不相关的
-调用点粘成假链。现在 BFS 只走已解析到本仓声明的边。
+**② `path` previously allowed paths through `extern` nodes.** Nodes such as `unwrap`/`assert` connected unrelated
+call sites into false chains. BFS now traverses only edges resolved to declarations in this repository.
 
-**③ 假阴性:宏体内的调用点全部隐形。** 这个最危险 —— 前两个是"多给了错的",这个是
-**"少给了对的"**,而 `callers` 返回空会被直接读成"没人调用它"。实测拿
-`emit_stream_usage` 查调用者返回 0 条,而 grep 明确有 4 处
-(`handlers.rs:1813/1838/2838/2861`,全在 `tokio::select!` 里)。修法见上 §看不见什么 第 5 条。
+**③ False negative: all call sites inside macro bodies were invisible.** This was the most dangerous issue. The first two supplied incorrect results; this one **omitted correct results**, and an empty result from `callers` could be read directly as "nothing calls it". In testing, querying `emit_stream_usage` for callers returned zero results, while grep clearly found four
+(`handlers.rs:1813/1838/2838/2861`, all inside `tokio::select!`). See §What it cannot see, item 5, for the fix.
 
-> 三个都是拿 grep 交叉验证才暴露的。**"零结果"尤其要复核** —— 它长得像结论,
-> 实际可能是工具的盲区。
+> All three were exposed by cross-checking against grep. **Zero results especially require verification** — they look like conclusions but may actually indicate a blind spot in the tool.
 
-> 教训与 `CLAUDE.md` 那条一致:**索引"跑通了"不等于"结论对"**。这三个假阳性/假阴性都是在拿
-> grep 交叉验证时才暴露的 —— 用 codegraph 得出关键结论前,至少对一条边做一次独立核对,
-> **`callers` 返回空必须 grep 复核**。
+> The lesson is the same as `CLAUDE.md`: **"The index runs successfully" does not mean "the conclusion is correct."** These three false positives/false negatives were exposed only by cross-checking against grep. Before using codegraph to draw an important conclusion, independently verify at least one edge,
+> **and grep must verify an empty result from `callers`**.
 
-## 什么时候还是得用 grep / Read
+## When you still need grep / Read
 
-- 要看具体实现和上下文 —— codegraph 只给 `file:line` 和签名。
-- 追宏展开、`derive`、路由注册表这类静态不可解析的边。
-- 注释内容(注释不进索引,但 `str` 命令能搜到 Rust 字符串字面量,含跨行 `assert!` 文案)。
-- 判断 `[ambig]` 究竟走哪条分支。
+- To inspect the implementation and context — codegraph provides only `file:line` and the signature.
+- To trace macro expansion, `derive`, route registries, and other statically unresolvable edges.
+- For comment contents (comments are not indexed, but the `str` command can search Rust string literals, including multiline `assert!` text).
+- To determine which branch `[ambig]` actually takes.

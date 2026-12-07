@@ -1,55 +1,99 @@
-# KiroStudio · Windows 本机部署指南
+# KiroStudio - Windows local deployment guide
 
-在 Windows 上把 KiroStudio 当作**本机常驻网关后台**运行。核心功能（转发到 Kiro
-上游、admin 管理面板、凭据/号池管理、调度、限流、用量统计）与 Linux 服务器版
-**完全一致**——同一份 Rust 代码，所有 Unix 专属逻辑（文件 0600 权限、SIGTERM
-信号）在 Windows 下都有 `#[cfg(unix)]` 兼容分支，无需改动任何 `src/` 代码。
+Run KiroStudio on Windows as a **persistent local gateway service**. Its core features (forwarding to the Kiro
+upstream, the admin panel, credential and pool management, scheduling, rate limiting, and usage statistics) are
+**identical** to the Linux server edition. The same Rust code is used, and every Unix-specific behavior (0600 file
+permissions and SIGTERM handling) has a `#[cfg(unix)]` compatibility branch on Windows, so no `src/` code changes are required.
 
-> **设计原则**：Windows 支持是**纯增量层**——只有 `deploy/windows/` 下的脚本、
-> `.cargo/config.toml`（仅对 Windows 目标生效）和本文档，绝不修改上游核心代码。
-> 因此上游 `dwgx/KiroStudio` 无论怎么更新，`git pull` 合并几乎不会冲突，Windows
-> 版永远能跟上主线。
-
----
-
-## 〇、适用范围 / 系统兼容性（重要）
-
-**运行环境（跑编译好的 exe，最终用户）**：
-| 环境 | 支持 | 说明 |
-|------|------|------|
-| Windows 10 / 11 **x64** | ✅ 原生 | 主要目标，双击即跑 |
-| Windows 11 **ARM64**（骁龙笔记本等） | ✅ 模拟 | 靠系统 Prism 层模拟跑 x64，性能有损但可用 |
-| Windows Server 2016+ | ✅ | 同 Win10 内核 |
-| Windows **32 位**（旧 Win10 及更早） | ❌ | 本项目只出 x64。Win11 已无 32 位版，此为淘汰中的边缘场景 |
-| Windows 7 / 8 | ⚠️ 不保证 | UCRT 非自带、TLS 栈差异，未测试 |
-
-**零运行库依赖（已实测）**：编译时通过 `.cargo/config.toml` 的 `+crt-static` 把
-C 运行时静态链接进 exe，产物**不依赖 `VCRUNTIME140.dll`**（即不需要用户预装
-“Microsoft Visual C++ Redistributable”）。exe 仅依赖 Windows 10+ 自带的系统 DLL
-（kernel32 / ntdll / ws2_32 / crypt32 / bcrypt 等），真正做到**任意 Win10+ x64
-机器双击即跑**。这解决了 MSVC 默认动态链接下“换台干净电脑报 VCRUNTIME140.dll
-缺失”的经典坑。
-
-> 若你**不用** `.cargo/config.toml`（比如被上游合并冲突删了），默认 MSVC 构建的
-> exe 会依赖 VCRUNTIME140.dll——分发到未装 VC++ 运行库的机器会打不开。务必保留
-> 该文件，或让目标机器安装
-> [VC++ Redistributable x64](https://aka.ms/vs/17/release/vc_redist.x64.exe)。
-
-**构建环境（编译 exe，开发/打包者）**：需 Rust + Node（见下节），仅需一次。
-最终用户拿到编译好的 exe 则无需任何工具链。
+> **Design principle**: Windows support is a **pure additive layer**. Only scripts under `deploy/windows/`,
+> `.cargo/config.toml` (effective only for Windows targets), and this document are involved; the upstream core code is never modified.
+> Therefore, updates to this fork can be pulled with `git pull` with almost no merge conflicts. The Windows
+> build stays aligned with the main line.
 
 ---
 
-## 一、前置要求（一次性）
+## 〇. Scope / system compatibility (important)
 
-| 工具 | 用途 | 获取 |
-|------|------|------|
-| **Rust** (rustc/cargo) | 编译 exe，需 `x86_64-pc-windows-msvc` 目标（rustup 默认） | https://rustup.rs |
-| **Node.js** (含 npm) | 构建前端 admin-ui（rust-embed 编译期嵌入 exe） | https://nodejs.org （建议 LTS 20+） |
+**Runtime environment (end users running the compiled exe):**
+| Environment                                       | Support           | Notes                                                                                        |
+|---------------------------------------------------|-------------------|----------------------------------------------------------------------------------------------|
+| Windows 10 / 11 **x64**                           | ✅ Native         | Primary target; runs by double-clicking                                                      |
+| Windows 11 **ARM64** (Snapdragon laptops, etc.)   | ✅ Emulated       | Runs x64 through the system Prism layer; slower but usable                                   |
+| Windows Server 2016+                              | ✅                | Same kernel family as Windows 10                                                             |
+| Windows **32-bit** (older Windows 10 and earlier) | ❌                | This project ships x64 only. Windows 11 has no 32-bit edition; this is a declining edge case |
+| Windows 7 / 8                                     | ⚠️ Not guaranteed | UCRT is not included and TLS stack differs; untested                                         |
 
-pnpm 可选：构建脚本会自动探测，有 pnpm 用 pnpm，否则回退 npm。
+**No runtime-library dependency (verified)**: at build time, `.cargo/config.toml` uses `+crt-static` to statically link
+the C runtime into the exe. The artifact **does not depend on `VCRUNTIME140.dll`**, so users do not need to preinstall
+“Microsoft Visual C++ Redistributable.” The exe depends only on system DLLs included with Windows 10+ (kernel32 / ntdll /
+ws2_32 / crypt32 / bcrypt, etc.), so it really runs by double-clicking on **any Win10+ x64 machine**. This avoids the
+classic MSVC dynamic-linking problem where a clean machine reports that `VCRUNTIME140.dll` is missing.
 
-验证工具链：
+> If you **do not use** `.cargo/config.toml` (for example, it was removed during an upstream merge conflict), a default MSVC build
+> will depend on VCRUNTIME140.dll, and the exe will not open on machines without the VC++ runtime. Keep this file, or have the target machine install
+> [VC++ Redistributable x64](https://aka.ms/vs/17/release/vc_redist.x64.exe).
+
+**Build environment (developers/package maintainers compiling the exe):** Rust + Node are required (see the next section), once only.
+End users who receive the compiled exe need no toolchain.
+
+---
+
+## I. Prerequisites (one-time)
+
+| Tool                        | Purpose                                                                            | Get it                                   |
+|-----------------------------|------------------------------------------------------------------------------------|------------------------------------------|
+| **Rust** (rustc/cargo)      | Compile the exe; requires the `x86_64-pc-windows-msvc` target (the rustup default) | https://rustup.rs                        |
+| **Node.js** (including npm) | Build the admin-ui frontend (embedded into the exe at compile time by rust-embed)  | https://nodejs.org (LTS 20+ recommended) |
+
+pnpm is optional: the build script detects it automatically, uses pnpm when available, and otherwise falls back to npm.
+
+Verify the toolchain:
+ ```bat
+ cargo --version
+ node --version
+ npm --version
+ ```
+
+---
+
+## 0. Scope of Applicability / System Compatibility (Important)
+
+**Runtime environments (running the compiled exe as an end user):**
+| Environment                                       | Support           | Notes                                                                                                       |
+|---------------------------------------------------|-------------------|-------------------------------------------------------------------------------------------------------------|
+| Windows 10 / 11 **x64**                           | ✅ Native         | Primary target; runs by double-clicking                                                                     |
+| Windows 11 **ARM64** (Snapdragon laptops, etc.)   | ✅ Emulated       | Runs x64 through the system Prism layer; reduced performance but usable                                     |
+| Windows Server 2016+                              | ✅                | Same kernel as Windows 10                                                                                   |
+| Windows **32-bit** (older Windows 10 and earlier) | ❌                | This project only provides x64 builds. Windows 11 has no 32-bit edition, making this a deprecated edge case |
+| Windows 7 / 8                                     | ⚠️ Not guaranteed | UCRT is not included by default and TLS stack differences; untested                                         |
+
+**Zero runtime-library dependencies (verified in testing)**: At build time, `+crt-static` in
+`.cargo/config.toml` statically links the C runtime into the exe, so the binary **does not depend on `VCRUNTIME140.dll`** (users do not need to preinstall the
+“Microsoft Visual C++ Redistributable”). The exe only depends on system DLLs included with Windows 10+
+(kernel32 / ntdll / ws2_32 / crypt32 / bcrypt, etc.), truly allowing it to run by double-clicking on **any Windows 10+ x64
+machine**. This solves the classic problem where the default MSVC dynamic linking causes “VCRUNTIME140.dll
+missing” errors on a clean machine.
+
+> If you **do not use** `.cargo/config.toml` (for example, it was removed during an upstream merge conflict), the default MSVC build's
+> exe will depend on VCRUNTIME140.dll. It will not open on machines without the VC++ runtime installed. Be sure to retain
+> this file, or have the target machine install the
+> [VC++ Redistributable x64](https://aka.ms/vs/17/release/vc_redist.x64.exe).
+
+**Build environment (compiling the exe for development/packaging)**: Rust + Node are required (see the next section), but only once.
+End users who receive the compiled exe do not need any toolchain.
+
+---
+
+## I. Prerequisites (One-Time Setup)
+
+| Tool                        | Purpose                                                                            | Download                                 |
+|-----------------------------|------------------------------------------------------------------------------------|------------------------------------------|
+| **Rust** (rustc/cargo)      | Compile the exe; requires the `x86_64-pc-windows-msvc` target (the rustup default) | https://rustup.rs                        |
+| **Node.js** (including npm) | Build the frontend admin-ui (embedded into the exe at compile time by rust-embed)  | https://nodejs.org (LTS 20+ recommended) |
+
+pnpm is optional: the build script detects it automatically. If pnpm is available, it uses pnpm; otherwise, it falls back to npm.
+
+Verify the toolchain:
 ```bat
 cargo --version
 node --version
@@ -58,154 +102,136 @@ npm --version
 
 ---
 
-## 二、从零跑起来（首次）
+## II. Getting Started from Scratch (First Run)
 
-### 1. 编译
-在项目根目录（`D:\Project\KiroStudio`）执行，或直接双击 `build.bat`：
+### 1. Compile
+Run this from the project root (`D:\Project\KiroStudio`), or double-click `build.bat`:
 ```bat
 deploy\windows\build.bat
 ```
-它会：构建前端 `admin-ui\dist` → `cargo build --release` → 产出
-`target\release\kirostudio.exe`（约 14MB，前端已打包进 exe，单文件即可运行）。
+It will: build the frontend into `admin-ui\dist` → run `cargo build --release` → produce
+`target\release\kirostudio.exe` (approximately 14 MB; the frontend is bundled into the exe, so it runs as a single file).
 
-### 2. 双击启动（自动引导配置）
-双击 `deploy\windows\start.bat`（推荐），或在根目录执行：
+### 2. Start by Double-Clicking (Automatic Configuration Setup)
+Double-click `deploy\windows\start.bat` (recommended), or run this from the project root:
 ```bat
 deploy\windows\start.bat
 ```
-首次启动时，引导启动器会**自动检测并生成配置**——你**无需手动准备任何文件**：
-- 若 `config.json` 不存在（或密钥无效/占位/文件损坏），自动生成一份带**强随机
-  密钥**的 config.json（`host=127.0.0.1`、`port=8990`）。覆盖前会先备份旧文件为
-  `config.json.bak.<时间戳>`，绝不静默吞掉你已有的配置。
-- 若 `credentials.json` 不存在，自动建一个空号池 `[]`（启动后从面板上号）。
-- 控制台会用**大字边框**打印生成的 `adminApiKey` / `apiKey` 和面板地址，请复制保存。
+On the first launch, the bootstrap launcher will **automatically detect and generate the configuration**—you **do not need to prepare any files manually**:
+- If `config.json` does not exist (or its key is invalid, a placeholder, or the file is corrupted), it automatically generates a config.json with a **strong random
+  key** (`host=127.0.0.1`, `port=8990`). Before overwriting, it backs up the old file as
+  `config.json.bak.<timestamp>`, so your existing configuration is never silently discarded.
+- If `credentials.json` does not exist, it automatically creates an empty account pool `[]` (add accounts from the panel after startup).
+- The console prints the generated `adminApiKey` / `apiKey` and the panel address in a **large bordered display**. Copy and save them.
 
-第二次起，若配置已有效，启动器不会重新生成、不打印密钥，直接拉起网关（幂等）。
+On subsequent launches, if the configuration is valid, the launcher does not regenerate or print the keys. It directly starts the gateway (idempotently).
 
-看到 `启动 Anthropic API 端点: 127.0.0.1:8990` 即成功。
+Seeing `Starting Anthropic API endpoint: 127.0.0.1:8990` means startup succeeded.
 
-> 说明：引导逻辑完全在 `deploy\windows\start.ps1`（PowerShell 启动器）里，**不改
-> 任何 `src/` 代码**——它只是在启动 exe 前把配置补齐。上游怎么更新都零冲突。
+> Note: The bootstrap logic is entirely in `deploy\windows\start.ps1` (the PowerShell launcher) and **does not modify
+> any `src/` code**—it only completes the configuration before starting the exe. Upstream updates therefore cause zero conflicts.
 
-### 3. 访问
-- 管理面板：`http://127.0.0.1:8990/admin`（用打印出的 `adminApiKey` 登录）
-- 登录后到「凭据 / 号池」页添加 Kiro 账号（social / IDC / 微软 SSO），即可开始使用。
-- 网关地址（给 Claude Code / SDK 用）：`http://127.0.0.1:8990`，请求头带
-  `x-api-key: <你的 apiKey>` 或 `Authorization: Bearer <你的 apiKey>`
+### 3. Access
+- Admin panel: `http://127.0.0.1:8990/admin` (log in with the printed `adminApiKey`)
+- After logging in, open the “Credentials / Account Pool” page and add a Kiro account (social / IDC / Microsoft SSO) to start using the service.
+- Gateway address (for Claude Code / SDK): `http://127.0.0.1:8990`; include
+  `x-api-key: <your apiKey>` or `Authorization: Bearer <your apiKey>` in the request headers.
 
-端口以 config.json 的 `port` 为准（默认 8990）。
+The port is determined by the `port` in config.json (8990 by default).
 
-> **三个脚本的区别**：
-> - `start.bat`（推荐）：**引导式**，自动检测/生成配置 + 打印密钥 + 监督循环启动。适合首次或换机。
-> - `run.bat`：**纯启动**，不碰配置，要求你已自备 config.json + 监督循环启动。适合已配置好的日常启动。
-> - `update.bat`：**跟随上游更新**，git pull + 重建前端和 exe。见"三、日常运维"。
+> **Differences between the three scripts**:
+> - `start.bat` (recommended): **Bootstrap-oriented**; automatically detects/generates configuration, prints keys, and starts with a supervision loop. Suitable for first use or moving to a new machine.
+> - `run.bat`: **Start only**; does not touch the configuration, requires you to have prepared config.json, and starts with a supervision loop. Suitable for routine startup after configuration.
+> - `update.bat`: **Follows upstream updates**; runs git pull and rebuilds the frontend and exe. See “III. Routine Maintenance”.
 >
-> start.bat 与 run.bat 都内置**监督循环**，让面板「一键重启」/ 崩溃自愈在 Windows 生效。
+> Both start.bat and run.bat include a **supervision loop**, enabling the panel’s “one-click restart” and crash recovery on Windows.
 
-### 手动准备配置（可选，不想用引导时）
-若你想自己写配置：复制 `config.example.json` 为 `config.json`，改 `apiKey` 和
-`adminApiKey` 为强随机值。⚠️ **两个坑**：① `config.example.json` 带 `//` 注释，
-后端不接受，删掉所有注释行改成纯 JSON；② 保存时必须是 **UTF-8 无 BOM**（记事本
-"另存为"选 UTF-8 可能带 BOM 导致后端报 `expected value at line 1 column 1`，
-建议用 VSCode 选 "UTF-8" 而非 "UTF-8 with BOM"）。用 `start.bat` 引导则无此问题。
+### Manually Preparing the Configuration (Optional, if You Do Not Want to Use the Bootstrap)
+If you want to write the configuration yourself: copy `config.example.json` to `config.json`, and change `apiKey` and `adminApiKey` to strong random values. ⚠️ **Two pitfalls**: ① `config.example.json` contains `//` comments, which the backend does not accept. Delete all comment lines so that it contains pure JSON. ② When saving, it must be **UTF-8 without BOM** (Notepad’s “Save As” option for UTF-8 may add a BOM, causing the backend to report `expected value at line 1 column 1`. In VSCode, select “UTF-8” rather than “UTF-8 with BOM”). Using the `start.bat` bootstrap avoids this issue.
 
 ---
 
-## 三、日常运维（手动，不开机自启）
+## III. Routine Maintenance (Manual, No Automatic Startup)
 
-### 停止
-- **彻底停服**：关闭 start.bat / run.bat 的日志窗口，或在窗口内按 `Ctrl-C`
-  （`run.bat` 会问 `Terminate batch job (Y/N)?`，按 `Y`）。exe 收到 Ctrl-C 会
-  触发优雅停机（等在途请求 drain）。
+### Stop
+- **Stop the service completely**: Close the log window for start.bat / run.bat, or press `Ctrl-C` in the window
+  (`run.bat` will ask `Terminate batch job (Y/N)?`; press `Y`). When the exe receives Ctrl-C, it
+  performs a graceful shutdown and waits for in-flight requests to drain.
 
-### 重启
-两种方式都可用：
-- **面板「一键重启」（已支持！）**：start.bat / run.bat 现在内置**监督循环**
-  （等价 Linux systemd `Restart=always`）——网关进程干净自退（exit 0）后，
-  脚本会自动重新拉起。所以 admin 面板设置页的「一键重启服务」按钮在 Windows
-  下**能正常工作**了：点它 → 进程自退 → 脚本 2 秒后重拉，服务自动恢复。
-- **手动重启**：关闭窗口 → 重新双击 start.bat / run.bat。
+### Restart
+Both methods are available:
+- **Panel “One-Click Restart” (supported!)**: start.bat / run.bat now include a **supervision loop**
+  (equivalent to Linux systemd `Restart=always`). After the gateway process exits cleanly (exit 0),
+  the script automatically starts it again. Therefore, the “Restart Service” button on the admin panel settings page now **works normally** on Windows: click it → the process exits cleanly → the script restarts it after 2 seconds, and the service recovers automatically.
+- **Manual restart**: Close the window → double-click start.bat / run.bat again.
 
-> **监督循环如何区分「重拉」与「停服」**：网关长跑后干净自退（面板重启/OTA）→
-> 重拉；用户 Ctrl-C / 关窗口 → 停服不重拉；若网关启动后 10 秒内就退出（多半是
-> 配置错/端口占用），脚本会退避重试，连续 5 次仍失败则停止并报错，不会无限刷屏。
+> **How the supervision loop distinguishes “restart” from “stop”**: If the gateway exits cleanly after running for a while (panel restart/OTA), it restarts it.
+> If the user presses Ctrl-C or closes the window, it stops without restarting. If the gateway exits within 10 seconds after startup (usually due to incorrect configuration or a port conflict), the script retries with backoff. After 5 consecutive failures, it stops and reports an error instead of printing indefinitely.
 
-### 更新 / 修复（跟随上游）
-**推荐：双击 `deploy\windows\update.bat`**（一步到位）：
+### Update / Repair (Follow Upstream)
+**Recommended: double-click `deploy\windows\update.bat`** (one step):
 ```bat
-deploy\windows\update.bat         REM 检查干净工作树 → git pull → 重建前端+exe
+deploy\windows\update.bat         REM Check for a clean working tree → git pull → rebuild frontend+exe
 ```
-它会：确认无未提交改动（有则提示先 commit/stash，绝不丢你的改动）→ 检测网关
-是否在运行（在运行则提示先停，因为 Windows 会锁定运行中的 .exe 导致重编覆盖失败）
-→ `git pull --ff-only` → 调 `build.bat` 重建。完成后按上面「重启」流程重开窗口
-加载新 exe。
+It will: confirm that there are no uncommitted changes (if there are, it prompts you to commit/stash them and never discards your changes) → check whether the gateway is running (if it is, it prompts you to stop it first, because Windows locks a running `.exe` and prevents overwriting it during recompilation)
+→ `git pull --ff-only` → invoke `build.bat` to rebuild. After completion, follow the “Restart” procedure above and reopen the window
+to load the new exe.
 
-> **为什么 update.bat 比面板 OTA 覆盖更全**：`git pull` 能拿到 master 上的**全部
-> 最新改动**，而面板 OTA 只能升级到恰好打了 GitHub Release 的 tag 版本。
+> **Why update.bat is more comprehensive than panel OTA replacement**: `git pull` obtains **all
+> latest changes** on master, while panel OTA can only upgrade to the version corresponding exactly to a GitHub Release tag.
 
-也可手动分步：
+Manual step-by-step is also possible:
 ```bat
 git pull
 deploy\windows\build.bat
 ```
-因为 Windows 支持是纯增量层，`git pull` 通常不会与 `deploy/windows/` 冲突。
+Because Windows support is a purely incremental layer, `git pull` generally does not conflict with `deploy/windows/`.
 
-> ✅ **admin 面板的"OTA 在线更新"按钮在 Windows 上已可用**（v0.6.6 起修复，v0.7.5
-> 起支持裸跑自重启）：它按平台下载 **Windows 二进制**（`kirostudio-windows-x86_64.exe`），
-> 用「rename 运行中 exe → .bak，新二进制顶上原路径」绕开 Windows 文件锁，替换失败会
-> 自动回滚（不留缺失 exe）；`.sha256` 只从 github.com 直连校验，防镜像投毒。
-> 升级成功后**自动重启加载新版本**：裸跑双击 exe 时由进程自身 spawn 一个后台 helper，
-> 等旧进程退出、端口释放后用原路径拉起新 exe；用 start.bat/run.bat 监督循环跑时则
-> 靠脚本重拉。两种姿势都无需手动重启。
+> ✅ **The admin panel’s “OTA Online Update” button is now available on Windows** (fixed as of v0.6.6; standalone self-restart supported as of v0.7.5): according to the platform, it downloads the **Windows binary** (`kirostudio-windows-x86_64.exe`),
+> uses “rename the running exe → .bak, then place the new binary at the original path” to work around the Windows file lock. If replacement fails, it automatically rolls back (without leaving a missing exe); `.sha256` is verified only through a direct connection to github.com to prevent mirror poisoning.
+> After a successful upgrade, it **automatically restarts and loads the new version**: when running the exe directly by double-clicking, the process itself spawns a background helper, waits for the old process to exit and the port to be released, then starts the new exe from the original path; when running under the start.bat/run.bat supervision loop, the script restarts it. Neither method requires a manual restart.
 >
-> `update.bat`（`git pull` + `build.bat`）仍**覆盖更全**：`git pull` 能拿到 master 上
-> 的**全部最新改动**，而面板 OTA 只能升级到恰好打了 GitHub Release tag 的版本。
-> 想要「跟到最新 master」用 `update.bat`；想要「一键升到最近发布版」用面板 OTA。
+> `update.bat` (`git pull` + `build.bat`) is still **more comprehensive**: `git pull` obtains **all latest changes** on master, while panel OTA can only upgrade to the version corresponding exactly to a GitHub Release tag.
+> Use `update.bat` to “track the latest master”; use panel OTA to “upgrade to the most recent release with one click”.
 
-### 查看日志
-前台模式日志直接在窗口里。如需留存，可在启动时重定向：
+### View Logs
+Foreground-mode logs appear directly in the window. To save them, redirect output when starting:
 ```bat
 target\release\kirostudio.exe > kirostudio.log 2>&1
 ```
-或调日志级别：窗口启动前设 `set RUST_LOG=debug`（run.bat 默认 info）。
+or set the log level before starting the window: `set RUST_LOG=debug` (`run.bat` defaults to info).
 
 ---
 
-## 四、Windows 与 Linux 服务器版的差异
+## IV. Differences Between the Windows and Linux Server Editions
 
-| 项 | Linux 服务器 | Windows 本机 |
-|----|-------------|-------------|
-| 核心网关功能 | ✅ | ✅ 完全一致 |
-| admin 面板 / 号池 / 调度 / 限流 | ✅ | ✅ 完全一致 |
-| 敏感文件权限 | 0600（属主可读写） | 依赖 NTFS ACL（`#[cfg(unix)]` 分支跳过，建议放非共享目录） |
-| 优雅停机信号 | Ctrl-C + SIGTERM | 仅 Ctrl-C（关窗口/停进程） |
-| 进程守护 / 自动重启 | systemd `Restart=always` | ✅ start.bat/run.bat 内置监督循环（等价） |
-| admin "一键重启"按钮 | ✅ 靠 systemd 拉起 | ✅ 靠脚本监督循环拉起 |
-| admin "OTA 在线更新"按钮 | ✅ 换 musl 二进制 | ❌ 不适用，用 `update.bat`（git pull + 重编） |
-| 开机自启 | systemd enable | 不需要（按需手动启动） |
+| Item                                                    | Linux server             | Windows local                                                                        |
+|---------------------------------------------------------|--------------------------|--------------------------------------------------------------------------------------|
+| Core gateway functions                                  | ✅                       | ✅ Identical                                                                         |
+| Admin panel / account pool / scheduling / rate limiting | ✅                       | ✅ Identical                                                                         |
+| Sensitive file permissions                              | 0600 (owner read/write)  | Uses NTFS ACL (`#[cfg(unix)]` branch skipped; a non-shared directory is recommended) |
+| Graceful-shutdown signals                               | Ctrl-C + SIGTERM         | Ctrl-C only (close window/stop process)                                              |
+| Process supervision / auto-restart                      | systemd `Restart=always` | ✅ Built-in supervision loop in start.bat/run.bat (equivalent)                       |
+| Admin “one-click restart” button                        | ✅ Started by systemd    | ✅ Started by the script supervision loop                                            |
+| Admin “OTA online update” button                        | ✅ Replaces musl binary  | ❌ Not applicable; use `update.bat` (git pull + rebuild)                             |
+| Start on boot                                           | systemd enable           | Not needed (start manually as needed)                                                |
 
-**结论**：作为本机网关，功能零缺失。唯一 Windows 不适用的是**面板 OTA 换二进制**
-（Linux musl 格式 + rename 运行中 exe，Windows 不成立），已由 `update.bat`（git
-pull + 重编）等价替代且覆盖更全。**一键重启、崩溃自愈已靠脚本监督循环支持**，
-开机自启按你要求不做。
+**Conclusion**: As a local gateway, no functionality is missing. The only Windows-inapplicable feature is **replacing the binary through panel OTA**
+(Linux musl format plus renaming a running exe does not work on Windows). `update.bat` (`git pull` + rebuild) provides an equivalent replacement and covers more changes. **One-click restart and crash recovery are supported by the script supervision loop**; automatic startup is intentionally not provided.
 
 ---
 
-## 五、常见问题
+## V. Frequently Asked Questions
 
-**Q：窗口一闪就没了？**
-多半是 config.json 缺失或格式错误、或端口被占用。run.bat 末尾有 `pause`，
-正常会停住显示错误。若确实闪退，在命令行手动跑 `target\release\kirostudio.exe`
-看报错。
+**Q: The window flashes and closes immediately.**
+This is usually caused by a missing or malformed config.json, or by a port conflict. `run.bat` ends with `pause` and normally stays open to display the error. If it really exits immediately, run `target\release\kirostudio.exe` manually from a command prompt to see the error.
 
-**Q：端口 8990 被占用？**
-改 config.json 的 `port` 为其他端口（如 8991），重启即可。
+**Q: Port 8990 is already in use.**
+Change the `port` in config.json to another port, such as 8991, and restart.
 
-**Q：局域网其他设备连不上？**
-把 config.json 的 `host` 改为 `0.0.0.0`，并放行 Windows 防火墙对应端口。
-注意此时网关对局域网开放，务必保证 `apiKey` 是强随机值。
+**Q: Other devices on the LAN cannot connect.**
+Change `host` in config.json to `0.0.0.0` and allow the corresponding port through Windows Firewall. The gateway will then be exposed to the LAN, so make sure `apiKey` is a strong random value.
 
-**Q：编译报错找不到 admin-ui\dist？**
-先跑 `build.bat`（它会先构建前端再编译）。不要直接 `cargo build`——
-rust-embed 需要 `admin-ui\dist\index.html` 在编译期存在。
+**Q: The build reports that admin-ui\dist cannot be found.**
+Run `build.bat` first. It builds the frontend before compiling. Do not run `cargo build` directly: rust-embed requires `admin-ui\dist\index.html` to exist at compile time.
 
